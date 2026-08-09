@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <!-- Portkit Icon: Dark navy, minimal server stack with power indicator -->
+  <rect width="512" height="512" rx="96" fill="#1E293B"/>
+  
+  <!-- Server stack: three horizontal bars -->
+  <rect x="120" y="140" width="272" height="56" rx="12" fill="#38BDF8"/>
+  <rect x="120" y="224" width="272" height="56" rx="12" fill="#38BDF8"/>
+  <rect x="120" y="308" width="272" height="56" rx="12" fill="#38BDF8"/>
+  
+  <!-- LED dots on each bar -->
+  <circle cx="156" cy="168" r="10" fill="#1E293B"/>
+  <circle cx="156" cy="252" r="10" fill="#1E293B"/>
+  <circle cx="156" cy="336" r="10" fill="#22C55E"/>
+  
+  <!-- Power plug prongs at bottom -->
+  <rect x="216" y="392" width="16" height="48" rx="8" fill="#38BDF8"/>
+  <rect x="248" y="392" width="16" height="48" rx="8" fill="#38BDF8"/>
+  <rect x="280" y="392" width="16" height="48" rx="8" fill="#38BDF8"/>
+</svg>

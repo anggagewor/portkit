@@ -1,3 +1,4 @@
+mod autostart;
 mod commands;
 mod config;
 mod crypto;
@@ -5,7 +6,11 @@ mod db;
 mod downloader;
 mod error;
 mod junction;
+mod logs;
 mod mariadb;
+mod phpext;
+#[allow(dead_code)]
+mod path;
 mod services;
 mod ssl;
 mod vhost;
@@ -61,6 +66,17 @@ pub fn run() {
             commands::generate_ca,
             commands::install_ca,
             commands::check_ca_installed,
+            commands::get_log_files,
+            commands::read_log,
+            commands::list_php_extensions,
+            commands::toggle_php_extension,
+            commands::db_export,
+            commands::db_import,
+            commands::check_updates,
+            commands::backup_config,
+            commands::restore_config,
+            commands::add_download_entry,
+            commands::remove_download_entry,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

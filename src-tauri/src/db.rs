@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::process::Command;
 use serde::Serialize;
 
@@ -161,4 +162,112 @@ fn parse_batch_output(output: &str) -> Result<QueryResult, String> {
         affected_rows: None,
         error: None,
     })
+}
+
+
+/// Export a database to SQL dump file
+pub fn export_database(database: &str, output_path: &str) -> Result<String, String> {
+    validate_identifier(database)?;
+
+    let config = PortkitConfig::load()?;
+    let service = config
+        .services
+        .get("mariadb")
+        .ok_or("MariaDB not configured")?;
+    let bin_link = service.bin_link.replace('/', "\\");
+
+    // Try mariadb-dump or mysqldump
+    let dump_exe = format!("{}\\bin\\mariadb-dump.exe", bin_link);
+    let dump_cmd = if std::path::Path::new(&dump_exe).exists() {
+        dump_exe
+    } else {
+        let alt = format!("{}\\bin\\mysqldump.exe", bin_link);
+        if std::path::Path::new(&alt).exists() {
+            alt
+        } else {
+            return Err("mariadb-dump/mysqldump not found".to_string());
+        }
+    };
+
+    let password = mariadb_init::get_password(&service.active_version)?;
+
+    let output = Command::new(&dump_cmd)
+        .args([
+            "-u",
+            "root",
+            &format!("-p{}", password),
+            "--result-file",
+            output_path,
+            database,
+        ])
+        .output()
+        .map_err(|e| format!("Failed to run dump: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let filtered: String = stderr
+            .lines()
+            .filter(|l| !l.contains("Using a password"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !filtered.trim().is_empty() {
+            return Err(format!("Export failed: {}", filtered));
+        }
+    }
+
+    Ok(format!("Database '{}' exported to {}", database, output_path))
+}
+
+/// Import a SQL file into a database
+pub fn import_database(database: &str, sql_path: &str) -> Result<String, String> {
+    validate_identifier(database)?;
+
+    if !std::path::Path::new(sql_path).exists() {
+        return Err(format!("SQL file not found: {}", sql_path));
+    }
+
+    let config = PortkitConfig::load()?;
+    let service = config
+        .services
+        .get("mariadb")
+        .ok_or("MariaDB not configured")?;
+    let password = mariadb_init::get_password(&service.active_version)?;
+
+    let cli = get_mariadb_cli()?;
+
+    // Read the SQL file and pipe it
+    let sql_content =
+        std::fs::read_to_string(sql_path).map_err(|e| format!("Failed to read SQL file: {}", e))?;
+
+    let mut child = Command::new(&cli)
+        .args(["-u", "root", &format!("-p{}", password), "-D", database])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start import: {}", e))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(sql_content.as_bytes())
+            .map_err(|e| format!("Failed to write to stdin: {}", e))?;
+    }
+
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Import process failed: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let filtered: String = stderr
+            .lines()
+            .filter(|l| !l.contains("Using a password"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !filtered.trim().is_empty() {
+            return Err(format!("Import failed: {}", filtered));
+        }
+    }
+
+    Ok(format!("SQL file imported into '{}'", database))
 }

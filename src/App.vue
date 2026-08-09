@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { Sun, Moon, LayoutDashboard, Database, Globe, Settings } from '@lucide/vue'
+import { Sun, Moon, LayoutDashboard, Database, Globe, Settings, FileText } from '@lucide/vue'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { useRouter } from 'vue-router'
 import { useTheme } from './composables/useTheme'
@@ -17,6 +17,7 @@ const menuItems = [
   { name: 'database', label: 'Database Manager', icon: Database },
   { name: 'vhost', label: 'Vhost Management', icon: Globe },
   { name: 'settings', label: 'Settings', icon: Settings },
+  { name: 'logs', label: 'Logs', icon: FileText },
 ]
 
 function openPurdia() {

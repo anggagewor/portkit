@@ -115,6 +115,10 @@ pub fn switch_service_version(
 
     junction::switch_version(&service.bin_link, &service.versions_dir, &new_version)?;
 
+    // Ensure the bin path is in User PATH
+    let path_entry = crate::path::get_path_entry(&service.bin_link, &service_id);
+    let _ = crate::path::add_to_user_path(&path_entry);
+
     cache.write(|cfg| {
         if let Some(svc) = cfg.services.get_mut(&service_id) {
             svc.active_version = new_version.clone();
@@ -158,9 +162,26 @@ pub fn get_service_status(
 /// Update app settings
 #[tauri::command]
 pub fn update_settings(settings: config::Settings, cache: State<'_, ConfigCache>) -> Result<(), String> {
+    let old_settings = cache.read()?.settings.clone();
+
     cache.write(|cfg| {
-        cfg.settings = settings;
-    })
+        cfg.settings = settings.clone();
+    })?;
+
+    // Handle autostart toggle
+    if settings.start_with_windows != old_settings.start_with_windows {
+        if settings.start_with_windows {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to get exe path: {}", e))?
+                .to_string_lossy()
+                .to_string();
+            crate::autostart::enable_autostart(&exe)?;
+        } else {
+            crate::autostart::disable_autostart()?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Download a binary from registry URL and extract it
@@ -421,6 +442,44 @@ pub fn toggle_vhost(
     Ok(format!("Vhost {} {}", domain, status))
 }
 
+// ─── PHP Extensions Commands ──────────────────────────────────────
+
+/// List all PHP extensions for a specific version
+#[tauri::command]
+pub fn list_php_extensions(
+    version: String,
+    cache: State<'_, ConfigCache>,
+) -> Result<Vec<crate::phpext::PhpExtension>, String> {
+    let config = cache.read()?;
+    crate::phpext::list_extensions(&version, &config)
+}
+
+/// Toggle a PHP extension on/off
+#[tauri::command]
+pub fn toggle_php_extension(
+    version: String,
+    ext_name: String,
+    enabled: bool,
+    cache: State<'_, ConfigCache>,
+) -> Result<String, String> {
+    let config = cache.read()?;
+    crate::phpext::toggle_extension(&version, &ext_name, enabled, &config)
+}
+
+// ─── Database Import/Export Commands ──────────────────────────────
+
+/// Export a database to SQL dump file
+#[tauri::command]
+pub fn db_export(database: String, output_path: String) -> Result<String, String> {
+    crate::db::export_database(&database, &output_path)
+}
+
+/// Import a SQL file into a database
+#[tauri::command]
+pub fn db_import(database: String, sql_path: String) -> Result<String, String> {
+    crate::db::import_database(&database, &sql_path)
+}
+
 // ─── SSL / CA Commands ────────────────────────────────────────────
 
 /// Generate the local CA (if not already exists)
@@ -445,4 +504,168 @@ pub fn install_ca(cache: State<'_, ConfigCache>) -> Result<String, String> {
 pub fn check_ca_installed(cache: State<'_, ConfigCache>) -> Result<bool, String> {
     let config = cache.read()?;
     crate::ssl::is_ca_installed(&config)
+}
+
+// ─── Log Viewer Commands ──────────────────────────────────────────
+
+/// Get available log files for a service
+#[tauri::command]
+pub fn get_log_files(
+    service_id: String,
+    cache: State<'_, ConfigCache>,
+) -> Result<Vec<crate::logs::LogFile>, String> {
+    let config = cache.read()?;
+    Ok(crate::logs::get_service_log_paths(&service_id, &config))
+}
+
+/// Read last N lines from a log file
+#[tauri::command]
+pub fn read_log(file_path: String, lines: Option<usize>) -> Result<Vec<String>, String> {
+    let num_lines = lines.unwrap_or(200);
+    crate::logs::read_log_tail(&file_path, num_lines)
+}
+
+// ─── Update Checker Commands ──────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UpdateInfo {
+    pub service_id: String,
+    pub service_name: String,
+    pub available: Vec<String>,
+}
+
+/// Check for new versions available to download
+#[tauri::command]
+pub fn check_updates(cache: State<'_, ConfigCache>) -> Result<Vec<UpdateInfo>, String> {
+    let config = cache.read()?;
+    let mut updates = Vec::new();
+
+    for (id, service) in &config.services {
+        let installed = config::scan_versions(&service.versions_dir).unwrap_or_default();
+        let registry_versions = config.download_registry.get(id).cloned().unwrap_or_default();
+
+        let not_installed: Vec<String> = registry_versions.iter()
+            .filter(|entry| !installed.contains(&entry.version))
+            .map(|entry| entry.label.clone())
+            .collect();
+
+        if !not_installed.is_empty() {
+            updates.push(UpdateInfo {
+                service_id: id.clone(),
+                service_name: service.name.clone(),
+                available: not_installed,
+            });
+        }
+    }
+
+    Ok(updates)
+}
+
+// ─── Backup/Restore Commands ──────────────────────────────────────
+
+/// Backup config + vhosts to a zip file
+#[tauri::command]
+pub fn backup_config(output_path: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
+    let config = cache.read()?;
+    let base = config.base_path.replace('/', "\\");
+
+    // Collect files to backup
+    let config_dir = format!("{}\\config", base);
+
+    // Use PowerShell Compress-Archive
+    let ps_command = format!(
+        "Compress-Archive -Path '{}\\*' -DestinationPath '{}' -Force",
+        config_dir, output_path
+    );
+
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps_command])
+        .output()
+        .map_err(|e| format!("Backup failed: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Backup failed: {}", stderr));
+    }
+
+    Ok(format!("Backup saved to {}", output_path))
+}
+
+/// Restore config from a zip file
+#[tauri::command]
+pub fn restore_config(zip_path: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
+    let config = cache.read()?;
+    let base = config.base_path.replace('/', "\\");
+    let config_dir = format!("{}\\config", base);
+
+    if !std::path::Path::new(&zip_path).exists() {
+        return Err("Backup file not found".to_string());
+    }
+
+    // Extract to config dir
+    let ps_command = format!(
+        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
+        zip_path, config_dir
+    );
+
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps_command])
+        .output()
+        .map_err(|e| format!("Restore failed: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Restore failed: {}", stderr));
+    }
+
+    // Reload config from disk
+    cache.reload()?;
+
+    Ok("Config restored successfully. Restart services for changes to take effect.".to_string())
+}
+
+// ─── Custom Download URLs Commands ────────────────────────────────
+
+/// Add a custom download entry to the registry
+#[tauri::command]
+pub fn add_download_entry(
+    service_id: String,
+    version: String,
+    url: String,
+    label: String,
+    cache: State<'_, ConfigCache>,
+) -> Result<String, String> {
+    if version.is_empty() || url.is_empty() || label.is_empty() {
+        return Err("Version, URL, and label are required".to_string());
+    }
+
+    cache.write(|cfg| {
+        let entries = cfg.download_registry.entry(service_id.clone()).or_insert_with(Vec::new);
+        // Don't add duplicates
+        if !entries.iter().any(|e| e.version == version) {
+            entries.push(config::DownloadEntry {
+                version,
+                url,
+                label,
+            });
+        }
+    })?;
+
+    Ok("Download entry added".to_string())
+}
+
+/// Remove a custom download entry from the registry
+#[tauri::command]
+pub fn remove_download_entry(
+    service_id: String,
+    version: String,
+    cache: State<'_, ConfigCache>,
+) -> Result<String, String> {
+    cache.write(|cfg| {
+        if let Some(entries) = cfg.download_registry.get_mut(&service_id) {
+            entries.retain(|e| e.version != version);
+        }
+    })?;
+
+    Ok("Download entry removed".to_string())
 }

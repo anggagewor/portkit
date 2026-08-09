@@ -128,3 +128,70 @@ export async function installCa(): Promise<string> {
 export async function checkCaInstalled(): Promise<boolean> {
   return invoke<boolean>('check_ca_installed')
 }
+
+// ─── Log Viewer ───────────────────────────────────────────────────
+
+export async function getLogFiles(serviceId: string): Promise<{ name: string; path: string }[]> {
+  return invoke<{ name: string; path: string }[]>('get_log_files', { serviceId })
+}
+
+export async function readLog(filePath: string, lines?: number): Promise<string[]> {
+  return invoke<string[]>('read_log', { filePath, lines: lines || null })
+}
+
+// ─── PHP Extensions ───────────────────────────────────────────────
+
+export interface PhpExtension {
+  name: string
+  enabled: boolean
+}
+
+export async function listPhpExtensions(version: string): Promise<PhpExtension[]> {
+  return invoke<PhpExtension[]>('list_php_extensions', { version })
+}
+
+export async function togglePhpExtension(version: string, extName: string, enabled: boolean): Promise<string> {
+  return invoke<string>('toggle_php_extension', { version, extName, enabled })
+}
+
+// ─── Database Import/Export ───────────────────────────────────────
+
+export async function dbExport(database: string, outputPath: string): Promise<string> {
+  return invoke<string>('db_export', { database, outputPath })
+}
+
+export async function dbImport(database: string, sqlPath: string): Promise<string> {
+  return invoke<string>('db_import', { database, sqlPath })
+}
+
+// ─── Update Checker ───────────────────────────────────────────────
+
+export interface UpdateInfo {
+  service_id: string
+  service_name: string
+  available: string[]
+}
+
+export async function checkUpdates(): Promise<UpdateInfo[]> {
+  return invoke<UpdateInfo[]>('check_updates')
+}
+
+// ─── Backup/Restore Config ────────────────────────────────────────
+
+export async function backupConfig(outputPath: string): Promise<string> {
+  return invoke<string>('backup_config', { outputPath })
+}
+
+export async function restoreConfig(zipPath: string): Promise<string> {
+  return invoke<string>('restore_config', { zipPath })
+}
+
+// ─── Custom Download URLs ─────────────────────────────────────────
+
+export async function addDownloadEntry(serviceId: string, version: string, url: string, label: string): Promise<string> {
+  return invoke<string>('add_download_entry', { serviceId, version, url, label })
+}
+
+export async function removeDownloadEntry(serviceId: string, version: string): Promise<string> {
+  return invoke<string>('remove_download_entry', { serviceId, version })
+}
