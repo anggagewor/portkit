@@ -1,0 +1,304 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// Returns the config file path: ~/.config/portkit/settings.json
+fn config_path() -> PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_else(|_| ".".to_string());
+    Path::new(&home).join(".config").join("portkit").join("settings.json")
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServiceConfig {
+    pub name: String,
+    pub versions_dir: String,
+    pub active_version: String,
+    pub bin_link: String,
+    pub executable: String,
+    pub port: Option<u16>,
+    pub autostart: bool,
+    pub config_file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadEntry {
+    pub version: String,
+    pub url: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Settings {
+    pub start_minimized: bool,
+    pub start_with_windows: bool,
+    pub auto_start_services: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            start_minimized: false,
+            start_with_windows: false,
+            auto_start_services: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct Credentials {
+    /// Encrypted MariaDB root password (AES-256-GCM, base64-encoded)
+    #[serde(default)]
+    pub mariadb_root_password: String,
+    /// Whether MariaDB has been initialized (mysql_install_db ran)
+    #[serde(default)]
+    pub mariadb_initialized: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortkitConfig {
+    /// Base path where all services live. Empty string = not configured yet.
+    pub base_path: String,
+    pub bin_path: String,
+    pub services: HashMap<String, ServiceConfig>,
+    #[serde(default)]
+    pub download_registry: HashMap<String, Vec<DownloadEntry>>,
+    pub www_path: String,
+    pub settings: Settings,
+    #[serde(default)]
+    pub credentials: Credentials,
+}
+
+impl PortkitConfig {
+    /// Check if the workspace has been configured (base_path is set)
+    pub fn is_configured(&self) -> bool {
+        !self.base_path.is_empty()
+    }
+
+    /// Create a default (unconfigured) config with download registry pre-populated
+    pub fn default_config() -> Self {
+        let mut download_registry: HashMap<String, Vec<DownloadEntry>> = HashMap::new();
+
+        download_registry.insert("php".to_string(), vec![
+            DownloadEntry { version: "php-8.5.9-nts-Win32-vs17-x64".to_string(), url: "https://windows.php.net/downloads/releases/php-8.5.9-nts-Win32-vs17-x64.zip".to_string(), label: "PHP 8.5.9 (NTS, VS17, x64)".to_string() },
+            DownloadEntry { version: "php-8.4.24-nts-Win32-vs17-x64".to_string(), url: "https://windows.php.net/downloads/releases/php-8.4.24-nts-Win32-vs17-x64.zip".to_string(), label: "PHP 8.4.24 (NTS, VS17, x64)".to_string() },
+            DownloadEntry { version: "php-8.3.33-nts-Win32-vs16-x64".to_string(), url: "https://windows.php.net/downloads/releases/php-8.3.33-nts-Win32-vs16-x64.zip".to_string(), label: "PHP 8.3.33 (NTS, VS16, x64)".to_string() },
+            DownloadEntry { version: "php-8.2.33-nts-Win32-vs16-x64".to_string(), url: "https://windows.php.net/downloads/releases/php-8.2.33-nts-Win32-vs16-x64.zip".to_string(), label: "PHP 8.2.33 (NTS, VS16, x64)".to_string() },
+        ]);
+
+        download_registry.insert("nginx".to_string(), vec![
+            DownloadEntry { version: "nginx-1.30.4".to_string(), url: "https://nginx.org/download/nginx-1.30.4.zip".to_string(), label: "Nginx 1.30.4 (Mainline)".to_string() },
+            DownloadEntry { version: "nginx-1.28.4".to_string(), url: "https://nginx.org/download/nginx-1.28.4.zip".to_string(), label: "Nginx 1.28.4 (Stable)".to_string() },
+        ]);
+
+        download_registry.insert("mariadb".to_string(), vec![
+            DownloadEntry { version: "mariadb-12.3.2-winx64".to_string(), url: "https://archive.mariadb.org/mariadb-12.3.2/winx64-packages/mariadb-12.3.2-winx64.zip".to_string(), label: "MariaDB 12.3.2 (x64)".to_string() },
+            DownloadEntry { version: "mariadb-11.4.6-winx64".to_string(), url: "https://archive.mariadb.org/mariadb-11.4.6/winx64-packages/mariadb-11.4.6-winx64.zip".to_string(), label: "MariaDB 11.4.6 LTS (x64)".to_string() },
+        ]);
+
+        download_registry.insert("node".to_string(), vec![
+            DownloadEntry { version: "node-v26.7.0-win-x64".to_string(), url: "https://nodejs.org/dist/v26.7.0/node-v26.7.0-win-x64.zip".to_string(), label: "Node.js 26.7.0 (Current)".to_string() },
+            DownloadEntry { version: "node-v24.19.0-win-x64".to_string(), url: "https://nodejs.org/dist/v24.19.0/node-v24.19.0-win-x64.zip".to_string(), label: "Node.js 24.19.0 (LTS)".to_string() },
+            DownloadEntry { version: "node-v22.23.2-win-x64".to_string(), url: "https://nodejs.org/dist/v22.23.2/node-v22.23.2-win-x64.zip".to_string(), label: "Node.js 22.23.2 (LTS)".to_string() },
+        ]);
+
+        Self {
+            base_path: String::new(),
+            bin_path: String::new(),
+            services: HashMap::new(),
+            download_registry,
+            www_path: String::new(),
+            settings: Settings::default(),
+            credentials: Credentials::default(),
+        }
+    }
+
+    /// Build a configured config from a base_path
+    pub fn from_base_path(base_path: &str) -> Self {
+        let base = base_path.replace('\\', "/");
+        let bin_path = format!("{}/bin", base);
+        let www_path = format!("{}/www", base);
+
+        let mut services: HashMap<String, ServiceConfig> = HashMap::new();
+
+        services.insert("nginx".to_string(), ServiceConfig {
+            name: "Nginx".to_string(),
+            versions_dir: format!("{}/nginx", base),
+            active_version: String::new(),
+            bin_link: format!("{}/bin/nginx", base),
+            executable: "nginx.exe".to_string(),
+            port: Some(80),
+            autostart: false,
+            config_file: Some(format!("{}/bin/nginx/conf/nginx.conf", base)),
+        });
+
+        services.insert("mariadb".to_string(), ServiceConfig {
+            name: "MariaDB".to_string(),
+            versions_dir: format!("{}/mariadb", base),
+            active_version: String::new(),
+            bin_link: format!("{}/bin/mariadb", base),
+            executable: "bin/mariadbd.exe".to_string(),
+            port: Some(3306),
+            autostart: false,
+            config_file: Some(format!("{}/config/my.ini", base)),
+        });
+
+        services.insert("php".to_string(), ServiceConfig {
+            name: "PHP".to_string(),
+            versions_dir: format!("{}/php", base),
+            active_version: String::new(),
+            bin_link: format!("{}/bin/php", base),
+            executable: "php-cgi.exe".to_string(),
+            port: Some(9000),
+            autostart: false,
+            config_file: Some(format!("{}/bin/php/php.ini", base)),
+        });
+
+        services.insert("node".to_string(), ServiceConfig {
+            name: "Node.js".to_string(),
+            versions_dir: format!("{}/nodejs", base),
+            active_version: String::new(),
+            bin_link: format!("{}/bin/node", base),
+            executable: "node.exe".to_string(),
+            port: None,
+            autostart: false,
+            config_file: None,
+        });
+
+        let default = Self::default_config();
+
+        Self {
+            base_path: base.clone(),
+            bin_path,
+            services,
+            download_registry: default.download_registry,
+            www_path,
+            settings: Settings::default(),
+            credentials: Credentials::default(),
+        }
+    }
+
+    /// Load config from ~/.config/portkit/settings.json. Creates default if not exists.
+    pub fn load() -> Result<Self, String> {
+        let path = config_path();
+
+        if !path.exists() {
+            let config = Self::default_config();
+            config.save()?;
+            return Ok(config);
+        }
+
+        let content = fs::read_to_string(&path)
+            .map_err(|e| format!("Failed to read config at '{}': {}", path.display(), e))?;
+        serde_json::from_str(&content)
+            .map_err(|e| format!("Failed to parse config: {}", e))
+    }
+
+    /// Save config to ~/.config/portkit/settings.json
+    pub fn save(&self) -> Result<(), String> {
+        let path = config_path();
+
+        // Ensure parent directory exists
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create config directory: {}", e))?;
+        }
+
+        let content = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Failed to serialize config: {}", e))?;
+        fs::write(&path, content)
+            .map_err(|e| format!("Failed to write config: {}", e))
+    }
+
+    /// Backup current config and reset to default
+    pub fn reset() -> Result<String, String> {
+        let path = config_path();
+
+        if path.exists() {
+            // Create backup with timestamp
+            let timestamp = chrono_timestamp();
+            let backup_name = format!("settings.backup.{}.json", timestamp);
+            let backup_path = path.parent().unwrap().join(backup_name);
+            fs::copy(&path, &backup_path)
+                .map_err(|e| format!("Failed to backup config: {}", e))?;
+        }
+
+        let config = Self::default_config();
+        config.save()?;
+
+        Ok("Config reset to default. Backup saved.".to_string())
+    }
+}
+
+/// Simple timestamp string for backup filenames
+fn chrono_timestamp() -> String {
+    use std::time::SystemTime;
+    let duration = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    format!("{}", duration.as_secs())
+}
+
+/// Scaffold the workspace folder structure at base_path
+pub fn scaffold_workspace(base_path: &str) -> Result<(), String> {
+    let base = Path::new(base_path);
+
+    let dirs = ["bin", "config", "php", "nginx", "mariadb", "nodejs", "www", "data", "data/mariadb"];
+
+    for dir in &dirs {
+        let dir_path = base.join(dir);
+        if !dir_path.exists() {
+            fs::create_dir_all(&dir_path)
+                .map_err(|e| format!("Failed to create '{}': {}", dir_path.display(), e))?;
+        }
+    }
+
+    // Generate default my.ini for MariaDB
+    let my_ini_path = base.join("config").join("my.ini");
+    if !my_ini_path.exists() {
+        let base_fwd = base_path.replace('\\', "/");
+        let my_ini_content = format!(
+r#"[mysqld]
+datadir={base}/data/mariadb
+port=3306
+bind-address=127.0.0.1
+skip-networking=0
+character-set-server=utf8mb4
+collation-server=utf8mb4_unicode_ci
+
+[client]
+port=3306
+"#, base = base_fwd);
+
+        fs::write(&my_ini_path, my_ini_content)
+            .map_err(|e| format!("Failed to write my.ini: {}", e))?;
+    }
+
+    Ok(())
+}
+
+/// Scan a versions directory and return available version folder names
+pub fn scan_versions(versions_dir: &str) -> Result<Vec<String>, String> {
+    let path = Path::new(versions_dir);
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+
+    let mut versions: Vec<String> = Vec::new();
+    let entries = fs::read_dir(path)
+        .map_err(|e| format!("Failed to read directory: {}", e))?;
+
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
+        if entry.path().is_dir() {
+            if let Some(name) = entry.file_name().to_str() {
+                versions.push(name.to_string());
+            }
+        }
+    }
+
+    versions.sort();
+    Ok(versions)
+}
