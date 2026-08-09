@@ -2,10 +2,10 @@
 import { onMounted } from 'vue'
 import { Sun, Moon, LayoutDashboard, Database, Globe, Settings, FileText } from '@lucide/vue'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useTheme } from './composables/useTheme'
 
-const router = useRouter()
+const route = useRoute()
 const { theme, toggleTheme, initTheme } = useTheme()
 
 onMounted(() => {

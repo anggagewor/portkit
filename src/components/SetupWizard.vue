@@ -87,7 +87,7 @@ async function handleSetup() {
               placeholder="C:\portkit or D:\servers"
               size="md"
               readonly
-              @update:model-value="basePath = $event"
+              @update:model-value="basePath = String($event)"
             />
             <BaseButton variant="outline" size="md" :icon="FolderOpen" @click="pickFolder">
               Browse

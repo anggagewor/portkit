@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed } from 'vue'
 import { Database, Table, Play, RefreshCw } from '@lucide/vue'
 import { BaseButton, BaseCard, BaseTextarea, BaseTable, BasePagination } from '@purdia/ui'
 import type { TableColumn } from '@purdia/ui'
