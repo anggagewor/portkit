@@ -1,0 +1,136 @@
+use std::process::Command;
+use serde::Serialize;
+
+use crate::config::PortkitConfig;
+use crate::mariadb as mariadb_init;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct QueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub affected_rows: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Get the mariadb CLI executable path
+fn get_mariadb_cli() -> Result<String, String> {
+    let config = PortkitConfig::load()?;
+    let service = config.services.get("mariadb")
+        .ok_or("MariaDB service not configured")?;
+    let bin_link = service.bin_link.replace('/', "\\");
+    let cli_path = format!("{}\\bin\\mariadb.exe", bin_link);
+
+    if !std::path::Path::new(&cli_path).exists() {
+        // Fallback to mysql.exe
+        let mysql_path = format!("{}\\bin\\mysql.exe", bin_link);
+        if std::path::Path::new(&mysql_path).exists() {
+            return Ok(mysql_path);
+        }
+        return Err(format!("MariaDB CLI not found at {}", cli_path));
+    }
+
+    Ok(cli_path)
+}
+
+/// Get the root password for the active MariaDB version
+fn get_active_password() -> Result<String, String> {
+    let config = PortkitConfig::load()?;
+    let service = config.services.get("mariadb")
+        .ok_or("MariaDB service not configured")?;
+    mariadb_init::get_password(&service.active_version)
+}
+
+/// Execute a SQL query and return parsed results
+pub fn execute_query(sql: &str, database: Option<&str>) -> Result<QueryResult, String> {
+    let cli = get_mariadb_cli()?;
+    let password = get_active_password()?;
+
+    let mut cmd = Command::new(&cli);
+    cmd.args(["-u", "root", &format!("-p{}", password), "--batch", "--raw", "-e", sql]);
+
+    if let Some(db) = database {
+        cmd.args(["-D", db]);
+    }
+
+    let output = cmd.output()
+        .map_err(|e| format!("Failed to execute query: {}", e))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+    // Filter out password warning from stderr
+    let filtered_stderr: String = stderr
+        .lines()
+        .filter(|line| !line.contains("Using a password on the command line"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+
+    if !output.status.success() && !filtered_stderr.is_empty() {
+        return Ok(QueryResult {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            affected_rows: None,
+            error: Some(filtered_stderr),
+        });
+    }
+
+    // Parse tab-separated output
+    parse_batch_output(&stdout)
+}
+
+/// List all databases
+pub fn list_databases() -> Result<Vec<String>, String> {
+    let result = execute_query("SHOW DATABASES", None)?;
+    if let Some(err) = result.error {
+        return Err(err);
+    }
+    Ok(result.rows.into_iter().filter_map(|row| row.into_iter().next()).collect())
+}
+
+/// List tables in a database
+pub fn list_tables(database: &str) -> Result<Vec<String>, String> {
+    let result = execute_query("SHOW TABLES", Some(database))?;
+    if let Some(err) = result.error {
+        return Err(err);
+    }
+    Ok(result.rows.into_iter().filter_map(|row| row.into_iter().next()).collect())
+}
+
+/// Get table structure
+pub fn describe_table(database: &str, table: &str) -> Result<QueryResult, String> {
+    let sql = format!("DESCRIBE `{}`", table);
+    execute_query(&sql, Some(database))
+}
+
+/// Parse MariaDB --batch output (tab-separated, first line = headers)
+fn parse_batch_output(output: &str) -> Result<QueryResult, String> {
+    let lines: Vec<&str> = output.lines().collect();
+
+    if lines.is_empty() {
+        return Ok(QueryResult {
+            columns: Vec::new(),
+            rows: Vec::new(),
+            affected_rows: None,
+            error: None,
+        });
+    }
+
+    // First line is column headers
+    let columns: Vec<String> = lines[0].split('\t').map(|s| s.to_string()).collect();
+
+    // Remaining lines are data rows
+    let rows: Vec<Vec<String>> = lines[1..]
+        .iter()
+        .filter(|line| !line.is_empty())
+        .map(|line| line.split('\t').map(|s| s.to_string()).collect())
+        .collect();
+
+    Ok(QueryResult {
+        columns,
+        rows,
+        affected_rows: None,
+        error: None,
+    })
+}

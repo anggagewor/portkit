@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { Database } from '@lucide/vue'
 import { BaseModal, BaseButton, BaseInput } from '@purdia/ui'
-import { Database, Eye, EyeOff } from '@lucide/vue'
 import { initializeMariadb } from '../api'
 
 const props = defineProps<{
   visible: boolean
+  version: string
 }>()
 
 const emit = defineEmits<{
@@ -39,7 +40,7 @@ async function handleSetup() {
 
   loading.value = true
   try {
-    await initializeMariadb(password.value)
+    await initializeMariadb(props.version, password.value)
     emit('update:visible', false)
     emit('complete')
   } catch (e: any) {
@@ -64,7 +65,7 @@ function close() {
           </div>
           <div>
             <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Setup MariaDB</h3>
-            <p class="text-sm text-gray-500 dark:text-gray-400">First-time initialization required</p>
+            <p class="text-sm text-gray-500 dark:text-gray-400">Initialize {{ version }}</p>
           </div>
         </div>
 

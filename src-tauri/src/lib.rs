@@ -1,16 +1,18 @@
 mod commands;
 mod config;
 mod crypto;
+mod db;
 mod downloader;
 mod junction;
 mod mariadb;
 mod services;
 
 use services::ServiceManager;
+use tauri::{Manager, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(ServiceManager::new())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -41,7 +43,19 @@ pub fn run() {
             commands::initialize_mariadb,
             commands::is_mariadb_initialized,
             commands::get_mariadb_password,
+            commands::db_list_databases,
+            commands::db_list_tables,
+            commands::db_describe_table,
+            commands::db_run_query,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::Exit = event {
+            // Gracefully stop all running services on app exit
+            let manager = app_handle.state::<ServiceManager>();
+            manager.shutdown_all();
+        }
+    });
 }

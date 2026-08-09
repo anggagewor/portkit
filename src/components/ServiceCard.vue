@@ -316,6 +316,7 @@ async function handleImport() {
     <MariadbSetupModal
       v-if="isMariadb"
       v-model:visible="showMariadbSetup"
+      :version="service.active_version"
       @complete="onMariadbSetupComplete"
     />
   </BaseCard>

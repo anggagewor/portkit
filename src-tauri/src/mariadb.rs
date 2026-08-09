@@ -4,39 +4,31 @@ use std::process::Command;
 use crate::config::PortkitConfig;
 use crate::crypto;
 
-/// Initialize MariaDB: run mysql_install_db, start server, set root password, store encrypted.
-pub fn initialize(password: &str) -> Result<String, String> {
+/// Initialize MariaDB for a specific version: run mysql_install_db, set root password, store encrypted.
+pub fn initialize(version: &str, password: &str) -> Result<String, String> {
     let mut config = PortkitConfig::load()?;
 
     let service = config.services.get("mariadb")
         .ok_or("MariaDB service not configured")?;
 
-    let bin_link = service.bin_link.replace('/', "\\");
-    let data_dir = format!("{}\\data\\mariadb", config.base_path.replace('/', "\\"));
+    let versions_dir = service.versions_dir.replace('/', "\\");
+    let version_bin = Path::new(&versions_dir).join(version);
 
-    // Check if mariadb binary exists
-    let install_db_exe = Path::new(&bin_link).join("bin").join("mysql_install_db.exe");
-    if !install_db_exe.exists() {
-        // Try mariadb-install-db (some versions)
-        let alt = Path::new(&bin_link).join("bin").join("mariadb-install-db.exe");
-        if !alt.exists() {
-            return Err(format!("mysql_install_db not found in {}", bin_link));
-        }
+    if !version_bin.exists() {
+        return Err(format!("MariaDB version directory not found: {}", version_bin.display()));
     }
 
-    // Determine which install_db binary to use
-    let install_exe = if Path::new(&bin_link).join("bin").join("mysql_install_db.exe").exists() {
-        Path::new(&bin_link).join("bin").join("mysql_install_db.exe")
-    } else {
-        Path::new(&bin_link).join("bin").join("mariadb-install-db.exe")
-    };
-
-    // Create data directory
+    // Per-version data directory
+    let data_dir = format!("{}\\data\\mariadb\\{}", config.base_path.replace('/', "\\"), version);
     let data_path = Path::new(&data_dir);
+
     if !data_path.exists() {
         std::fs::create_dir_all(data_path)
             .map_err(|e| format!("Failed to create data directory: {}", e))?;
     }
+
+    // Find mysql_install_db executable
+    let install_exe = find_install_db(&version_bin)?;
 
     // Run mysql_install_db
     let output = Command::new(&install_exe)
@@ -48,37 +40,56 @@ pub fn initialize(password: &str) -> Result<String, String> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
-        // mysql_install_db sometimes outputs to stdout
         let msg = if stderr.is_empty() { stdout } else { stderr };
         return Err(format!("mysql_install_db failed: {}", msg));
     }
 
-    // Encrypt and store password
+    // Encrypt and store password for this version
     let encrypted = crypto::encrypt(password)?;
-    config.credentials.mariadb_root_password = encrypted;
-    config.credentials.mariadb_initialized = true;
+    config.credentials.mariadb_passwords.insert(version.to_string(), encrypted);
+    config.credentials.mariadb_initialized.insert(version.to_string(), true);
     config.save()?;
 
-    Ok("MariaDB initialized successfully".to_string())
+    Ok(format!("MariaDB {} initialized successfully", version))
 }
 
-/// Get the decrypted MariaDB root password
-pub fn get_password() -> Result<String, String> {
+/// Get the decrypted MariaDB root password for a specific version
+pub fn get_password(version: &str) -> Result<String, String> {
     let config = PortkitConfig::load()?;
 
-    if !config.credentials.mariadb_initialized {
-        return Err("MariaDB has not been initialized yet".to_string());
+    let is_init = config.credentials.mariadb_initialized.get(version).copied().unwrap_or(false);
+    if !is_init {
+        return Err(format!("MariaDB {} has not been initialized yet", version));
     }
 
-    if config.credentials.mariadb_root_password.is_empty() {
-        return Err("No password stored".to_string());
+    let encrypted = config.credentials.mariadb_passwords.get(version)
+        .ok_or_else(|| format!("No password stored for MariaDB {}", version))?;
+
+    if encrypted.is_empty() {
+        return Err(format!("Empty password for MariaDB {}", version));
     }
 
-    crypto::decrypt(&config.credentials.mariadb_root_password)
+    crypto::decrypt(encrypted)
 }
 
-/// Check if MariaDB has been initialized
-pub fn is_initialized() -> Result<bool, String> {
+/// Check if a specific MariaDB version has been initialized
+pub fn is_initialized(version: &str) -> Result<bool, String> {
     let config = PortkitConfig::load()?;
-    Ok(config.credentials.mariadb_initialized)
+    Ok(config.credentials.mariadb_initialized.get(version).copied().unwrap_or(false))
+}
+
+/// Find the mysql_install_db executable in a MariaDB version directory
+fn find_install_db(version_dir: &Path) -> Result<std::path::PathBuf, String> {
+    let candidates = [
+        version_dir.join("bin").join("mysql_install_db.exe"),
+        version_dir.join("bin").join("mariadb-install-db.exe"),
+    ];
+
+    for candidate in &candidates {
+        if candidate.exists() {
+            return Ok(candidate.clone());
+        }
+    }
+
+    Err(format!("mysql_install_db not found in {}", version_dir.join("bin").display()))
 }

@@ -49,12 +49,12 @@ impl Default for Settings {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Credentials {
-    /// Encrypted MariaDB root password (AES-256-GCM, base64-encoded)
+    /// Per-version encrypted MariaDB root passwords: { "mariadb-12.3.2-winx64": "encrypted..." }
     #[serde(default)]
-    pub mariadb_root_password: String,
-    /// Whether MariaDB has been initialized (mysql_install_db ran)
+    pub mariadb_passwords: HashMap<String, String>,
+    /// Per-version initialization status: { "mariadb-12.3.2-winx64": true }
     #[serde(default)]
-    pub mariadb_initialized: bool,
+    pub mariadb_initialized: HashMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -44,7 +44,8 @@ impl ServiceManager {
             "node" => return Err("Node.js is a runtime, not a service.".to_string()),
             "php" => return Err("Use 'Start FPM' on individual PHP versions instead.".to_string()),
             "mariadb" => {
-                if !config.credentials.mariadb_initialized {
+                let active_version = &service.active_version;
+                if !config.credentials.mariadb_initialized.get(active_version).copied().unwrap_or(false) {
                     return Err("MARIADB_NOT_INITIALIZED".to_string());
                 }
             }
@@ -72,8 +73,7 @@ impl ServiceManager {
                 if let Some(ref cfg) = service.config_file {
                     cmd.arg(format!("--defaults-file={}", cfg.replace('/', "\\")));
                 }
-                // Use base_path for datadir
-                let datadir = format!("--datadir={}\\data\\mariadb", config.base_path.replace('/', "\\"));
+                let datadir = format!("--datadir={}\\data\\mariadb\\{}", config.base_path.replace('/', "\\"), service.active_version);
                 cmd.arg(datadir);
             }
             "nginx" => {
@@ -134,6 +134,39 @@ impl ServiceManager {
             }
         } else {
             false
+        }
+    }
+
+    // ─── Shutdown ──────────────────────────────────────────────────────
+
+    /// Kill all running services and PHP instances (called on app exit)
+    pub fn shutdown_all(&self) {
+        // Stop regular services
+        if let Ok(mut procs) = self.processes.lock() {
+            for (id, child) in procs.iter_mut() {
+                // Special handling for nginx
+                if id == "nginx" {
+                    // Try graceful stop first
+                    if let Ok(config) = crate::config::PortkitConfig::load() {
+                        if let Some(svc) = config.services.get("nginx") {
+                            let bin_link = svc.bin_link.replace('/', "\\");
+                            let exe_path = std::path::Path::new(&bin_link).join(&svc.executable);
+                            let _ = Command::new(&exe_path).args(["-s", "stop"]).output();
+                        }
+                    }
+                } else {
+                    let _ = child.kill();
+                }
+            }
+            procs.clear();
+        }
+
+        // Stop all PHP-CGI instances
+        if let Ok(mut instances) = self.php_instances.lock() {
+            for (_, (child, _)) in instances.iter_mut() {
+                let _ = child.kill();
+            }
+            instances.clear();
         }
     }
 

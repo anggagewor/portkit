@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { AppState, Settings, PhpInstance } from './types'
+import type { AppState, Settings, PhpInstance, QueryResult } from './types'
 
 export async function getAppState(): Promise<AppState> {
   return invoke<AppState>('get_app_state')
@@ -53,14 +53,32 @@ export async function getPhpInstances(): Promise<PhpInstance[]> {
   return invoke<PhpInstance[]>('get_php_instances')
 }
 
-export async function initializeMariadb(password: string): Promise<string> {
-  return invoke<string>('initialize_mariadb', { password })
+export async function initializeMariadb(version: string, password: string): Promise<string> {
+  return invoke<string>('initialize_mariadb', { version, password })
 }
 
-export async function isMariadbInitialized(): Promise<boolean> {
-  return invoke<boolean>('is_mariadb_initialized')
+export async function isMariadbInitialized(version: string): Promise<boolean> {
+  return invoke<boolean>('is_mariadb_initialized', { version })
 }
 
-export async function getMariadbPassword(): Promise<string> {
-  return invoke<string>('get_mariadb_password')
+export async function getMariadbPassword(version: string): Promise<string> {
+  return invoke<string>('get_mariadb_password', { version })
+}
+
+// ─── Database Manager ─────────────────────────────────────────────
+
+export async function dbListDatabases(): Promise<string[]> {
+  return invoke<string[]>('db_list_databases')
+}
+
+export async function dbListTables(database: string): Promise<string[]> {
+  return invoke<string[]>('db_list_tables', { database })
+}
+
+export async function dbDescribeTable(database: string, table: string): Promise<QueryResult> {
+  return invoke<QueryResult>('db_describe_table', { database, table })
+}
+
+export async function dbRunQuery(sql: string, database?: string): Promise<QueryResult> {
+  return invoke<QueryResult>('db_run_query', { sql, database: database || null })
 }

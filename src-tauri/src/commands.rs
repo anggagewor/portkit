@@ -234,23 +234,52 @@ pub fn get_php_instances(
 
 // ─── MariaDB Commands ─────────────────────────────────────────────
 
-/// Initialize MariaDB (first-time setup: create data dir, set root password)
+/// Initialize MariaDB for a specific version (first-time setup)
 #[tauri::command]
-pub fn initialize_mariadb(password: String) -> Result<String, String> {
+pub fn initialize_mariadb(version: String, password: String) -> Result<String, String> {
     if password.is_empty() {
         return Err("Password cannot be empty".to_string());
     }
-    crate::mariadb::initialize(&password)
+    if version.is_empty() {
+        return Err("Version is required".to_string());
+    }
+    crate::mariadb::initialize(&version, &password)
 }
 
-/// Check if MariaDB has been initialized
+/// Check if a specific MariaDB version has been initialized
 #[tauri::command]
-pub fn is_mariadb_initialized() -> Result<bool, String> {
-    crate::mariadb::is_initialized()
+pub fn is_mariadb_initialized(version: String) -> Result<bool, String> {
+    crate::mariadb::is_initialized(&version)
 }
 
-/// Get decrypted MariaDB root password (for database manager)
+/// Get decrypted MariaDB root password for a specific version
 #[tauri::command]
-pub fn get_mariadb_password() -> Result<String, String> {
-    crate::mariadb::get_password()
+pub fn get_mariadb_password(version: String) -> Result<String, String> {
+    crate::mariadb::get_password(&version)
+}
+
+// ─── Database Manager Commands ────────────────────────────────────
+
+/// List all databases
+#[tauri::command]
+pub fn db_list_databases() -> Result<Vec<String>, String> {
+    crate::db::list_databases()
+}
+
+/// List tables in a database
+#[tauri::command]
+pub fn db_list_tables(database: String) -> Result<Vec<String>, String> {
+    crate::db::list_tables(&database)
+}
+
+/// Describe a table structure
+#[tauri::command]
+pub fn db_describe_table(database: String, table: String) -> Result<crate::db::QueryResult, String> {
+    crate::db::describe_table(&database, &table)
+}
+
+/// Run an arbitrary SQL query
+#[tauri::command]
+pub fn db_run_query(sql: String, database: Option<String>) -> Result<crate::db::QueryResult, String> {
+    crate::db::execute_query(&sql, database.as_deref())
 }

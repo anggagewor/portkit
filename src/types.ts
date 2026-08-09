@@ -33,3 +33,10 @@ export interface AppState {
   www_path: string
   settings: Settings
 }
+
+export interface QueryResult {
+  columns: string[]
+  rows: string[][]
+  affected_rows: string | null
+  error: string | null
+}
