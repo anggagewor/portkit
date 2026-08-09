@@ -8,9 +8,9 @@ export default defineConfig({
   clearScreen: false,
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
-      '@purdia/ui': resolve(__dirname, 'packages/ui/src/index.ts'),
-      '@purdia/tailwind': resolve(__dirname, 'packages/tailwind'),
+      '@': resolve(import.meta.dirname, 'src'),
+      '@purdia/ui': resolve(import.meta.dirname, 'packages/ui/src/index.ts'),
+      '@purdia/tailwind': resolve(import.meta.dirname, 'packages/tailwind'),
     },
   },
   server: {

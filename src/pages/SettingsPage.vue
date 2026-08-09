@@ -13,6 +13,8 @@ const settings = ref<Settings>({
   start_minimized: false,
   start_with_windows: false,
   auto_start_services: false,
+  php_port_min: 9000,
+  php_port_max: 9099,
 })
 const basePath = ref('')
 const loading = ref(true)
@@ -100,6 +102,39 @@ async function handleReset() {
             <span v-if="message" class="text-xs text-emerald-600 dark:text-emerald-400">{{ message }}</span>
           </div>
         </template>
+      </BaseCard>
+
+      <!-- PHP Port Range -->
+      <BaseCard variant="bordered">
+        <template #header>
+          <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">PHP-CGI Ports</h3>
+        </template>
+
+        <div class="flex items-center gap-4">
+          <div class="flex-1">
+            <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Min Port</label>
+            <input
+              v-model.number="settings.php_port_min"
+              type="number"
+              min="1024"
+              max="65535"
+              class="w-full px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+            />
+          </div>
+          <div class="flex-1">
+            <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Max Port</label>
+            <input
+              v-model.number="settings.php_port_max"
+              type="number"
+              min="1024"
+              max="65535"
+              class="w-full px-3 py-1.5 text-sm border border-gray-200 dark:border-gray-700 rounded-lg bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-primary-500 focus:border-transparent"
+            />
+          </div>
+        </div>
+        <p class="text-xs text-gray-400 dark:text-gray-500 mt-2">
+          Port range used when starting PHP-CGI instances (default: 9000–9099)
+        </p>
       </BaseCard>
 
       <!-- Workspace info -->

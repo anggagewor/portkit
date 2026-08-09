@@ -1,0 +1,9 @@
+cargo :     Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.20s
+At line:1 char:11
++ $output = cargo check 2>&1 | Out-String; $output | Set-Content d:\ser ...
++           ~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (    Finished `d...get(s) in 1.20s 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+

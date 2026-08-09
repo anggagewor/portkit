@@ -3,17 +3,24 @@ mod config;
 mod crypto;
 mod db;
 mod downloader;
+mod error;
 mod junction;
 mod mariadb;
 mod services;
+mod ssl;
+mod vhost;
 
+use config::ConfigCache;
 use services::ServiceManager;
 use tauri::{Manager, RunEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let config_cache = ConfigCache::new().expect("Failed to load initial config");
+
     let app = tauri::Builder::default()
         .manage(ServiceManager::new())
+        .manage(config_cache)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
@@ -47,6 +54,13 @@ pub fn run() {
             commands::db_list_tables,
             commands::db_describe_table,
             commands::db_run_query,
+            commands::list_vhosts,
+            commands::create_vhost,
+            commands::delete_vhost,
+            commands::toggle_vhost,
+            commands::generate_ca,
+            commands::install_ca,
+            commands::check_ca_installed,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

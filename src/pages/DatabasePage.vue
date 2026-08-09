@@ -6,6 +6,11 @@ import type { TableColumn } from '@purdia/ui'
 import type { QueryResult } from '../types'
 import { dbListDatabases, dbListTables, dbRunQuery } from '../api'
 
+/** Escape backticks in SQL identifiers to prevent injection */
+function escapeIdentifier(name: string): string {
+  return name.replace(/`/g, '``')
+}
+
 const databases = ref<string[]>([])
 const tables = ref<string[]>([])
 const selectedDb = ref('')
@@ -85,12 +90,13 @@ async function loadTableData() {
 
   queryLoading.value = true
   const offset = (currentPage.value - 1) * perPage
-  sql.value = `SELECT * FROM \`${selectedTable.value}\` LIMIT ${perPage} OFFSET ${offset}`
+  const safeTable = escapeIdentifier(selectedTable.value)
+  sql.value = `SELECT * FROM \`${safeTable}\` LIMIT ${perPage} OFFSET ${offset}`
 
   try {
     // Get total count first
     const countResult = await dbRunQuery(
-      `SELECT COUNT(*) as cnt FROM \`${selectedTable.value}\``,
+      `SELECT COUNT(*) as cnt FROM \`${safeTable}\``,
       selectedDb.value
     )
     if (countResult.rows.length > 0 && countResult.rows[0].length > 0) {

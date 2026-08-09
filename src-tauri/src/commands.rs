@@ -1,7 +1,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::config::{self, DownloadEntry, PortkitConfig};
+use crate::config::{self, ConfigCache, DownloadEntry, PortkitConfig};
 use crate::downloader;
 use crate::junction;
 use crate::services::{PhpInstance, ServiceManager};
@@ -28,8 +28,11 @@ pub struct AppState {
 
 /// Get full app state - all services with their status and available versions
 #[tauri::command]
-pub fn get_app_state(manager: State<'_, ServiceManager>) -> Result<AppState, String> {
-    let config = PortkitConfig::load()?;
+pub fn get_app_state(
+    manager: State<'_, ServiceManager>,
+    cache: State<'_, ConfigCache>,
+) -> Result<AppState, String> {
+    let config = cache.read()?;
 
     if !config.is_configured() {
         return Ok(AppState {
@@ -72,23 +75,25 @@ pub fn get_app_state(manager: State<'_, ServiceManager>) -> Result<AppState, Str
 
 /// Setup workspace: scaffold folders and save configured config
 #[tauri::command]
-pub fn setup_workspace(base_path: String) -> Result<String, String> {
+pub fn setup_workspace(base_path: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
     let base = base_path.replace('\\', "/");
 
     // Scaffold directory structure
     config::scaffold_workspace(&base)?;
 
-    // Create configured config
+    // Create configured config and update cache
     let config = PortkitConfig::from_base_path(&base);
-    config.save()?;
+    cache.replace(config)?;
 
     Ok(format!("Workspace created at {}", base))
 }
 
 /// Reset config to default (backup first)
 #[tauri::command]
-pub fn reset_config() -> Result<String, String> {
-    PortkitConfig::reset()
+pub fn reset_config(cache: State<'_, ConfigCache>) -> Result<String, String> {
+    let result = PortkitConfig::reset()?;
+    cache.reload()?;
+    Ok(result)
 }
 
 /// Switch a service to a different version
@@ -97,20 +102,24 @@ pub fn switch_service_version(
     service_id: String,
     new_version: String,
     manager: State<'_, ServiceManager>,
+    cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
     if manager.is_running(&service_id) {
         return Err("Stop the service before switching versions".to_string());
     }
 
-    let mut config = PortkitConfig::load()?;
+    let config = cache.read()?;
 
-    let service = config.services.get_mut(&service_id)
+    let service = config.services.get(&service_id)
         .ok_or_else(|| format!("Service '{}' not found", service_id))?;
 
     junction::switch_version(&service.bin_link, &service.versions_dir, &new_version)?;
 
-    service.active_version = new_version.clone();
-    config.save()?;
+    cache.write(|cfg| {
+        if let Some(svc) = cfg.services.get_mut(&service_id) {
+            svc.active_version = new_version.clone();
+        }
+    })?;
 
     Ok(format!("Switched to {}", new_version))
 }
@@ -120,8 +129,9 @@ pub fn switch_service_version(
 pub fn start_service(
     service_id: String,
     manager: State<'_, ServiceManager>,
+    cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
-    let config = PortkitConfig::load()?;
+    let config = cache.read()?;
     manager.start_service(&service_id, &config)
 }
 
@@ -130,8 +140,9 @@ pub fn start_service(
 pub fn stop_service(
     service_id: String,
     manager: State<'_, ServiceManager>,
+    cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
-    let config = PortkitConfig::load()?;
+    let config = cache.read()?;
     manager.stop_service(&service_id, &config)
 }
 
@@ -146,10 +157,10 @@ pub fn get_service_status(
 
 /// Update app settings
 #[tauri::command]
-pub fn update_settings(settings: config::Settings) -> Result<(), String> {
-    let mut config = PortkitConfig::load()?;
-    config.settings = settings;
-    config.save()
+pub fn update_settings(settings: config::Settings, cache: State<'_, ConfigCache>) -> Result<(), String> {
+    cache.write(|cfg| {
+        cfg.settings = settings;
+    })
 }
 
 /// Download a binary from registry URL and extract it
@@ -159,8 +170,9 @@ pub async fn download_binary(
     service_id: String,
     version: String,
     url: String,
+    cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
-    let config = PortkitConfig::load()?;
+    let config = cache.read()?;
 
     let service = config.services.get(&service_id)
         .ok_or_else(|| format!("Service '{}' not found", service_id))?;
@@ -176,8 +188,9 @@ pub async fn import_binary(
     service_id: String,
     zip_path: String,
     version_name: String,
+    cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
-    let config = PortkitConfig::load()?;
+    let config = cache.read()?;
 
     let service = config.services.get(&service_id)
         .ok_or_else(|| format!("Service '{}' not found", service_id))?;
@@ -200,12 +213,13 @@ pub async fn import_binary(
 pub fn start_php_fpm(
     version: String,
     manager: State<'_, ServiceManager>,
+    cache: State<'_, ConfigCache>,
 ) -> Result<PhpInstance, String> {
-    let config = PortkitConfig::load()?;
+    let config = cache.read()?;
     let php_service = config.services.get("php")
         .ok_or("PHP service not configured")?;
     let versions_dir = php_service.versions_dir.replace('/', "\\");
-    manager.start_php_fpm(&version, &versions_dir)
+    manager.start_php_fpm(&version, &versions_dir, config.settings.php_port_min, config.settings.php_port_max)
 }
 
 /// Stop PHP-CGI for a specific version
@@ -221,8 +235,9 @@ pub fn stop_php_fpm(
 #[tauri::command]
 pub fn get_php_instances(
     manager: State<'_, ServiceManager>,
+    cache: State<'_, ConfigCache>,
 ) -> Result<Vec<PhpInstance>, String> {
-    let config = PortkitConfig::load()?;
+    let config = cache.read()?;
     let php_service = config.services.get("php")
         .ok_or("PHP service not configured")?;
 
@@ -282,4 +297,152 @@ pub fn db_describe_table(database: String, table: String) -> Result<crate::db::Q
 #[tauri::command]
 pub fn db_run_query(sql: String, database: Option<String>) -> Result<crate::db::QueryResult, String> {
     crate::db::execute_query(&sql, database.as_deref())
+}
+
+// ─── Vhost Management Commands ────────────────────────────────────
+
+/// List all configured vhosts
+#[tauri::command]
+pub fn list_vhosts(cache: State<'_, ConfigCache>) -> Result<Vec<config::VhostEntry>, String> {
+    let config = cache.read()?;
+    Ok(config.vhosts.clone())
+}
+
+/// Create a new vhost
+#[tauri::command]
+pub fn create_vhost(
+    domain: String,
+    root: String,
+    php_version: Option<String>,
+    php_port: Option<u16>,
+    ssl: bool,
+    cache: State<'_, ConfigCache>,
+    manager: State<'_, ServiceManager>,
+) -> Result<String, String> {
+    let config = cache.read()?;
+
+    // Check if domain already exists
+    if config.vhosts.iter().any(|v| v.domain == domain) {
+        return Err(format!("Vhost '{}' already exists", domain));
+    }
+
+    let entry = config::VhostEntry {
+        domain: domain.clone(),
+        root: root.replace('\\', "/"),
+        php_version,
+        php_port,
+        ssl,
+        enabled: true,
+    };
+
+    // Ensure nginx.conf has include directive
+    crate::vhost::ensure_nginx_include(&config)?;
+
+    // Create vhost (generates conf, SSL cert, hosts entry)
+    crate::vhost::create_vhost(&entry, &config)?;
+
+    // Save to config
+    cache.write(|cfg| {
+        cfg.vhosts.push(entry);
+    })?;
+
+    // Reload nginx if it's running
+    if manager.is_running("nginx") {
+        let config = cache.read()?;
+        let _ = crate::vhost::reload_nginx(&config);
+    }
+
+    Ok(format!("Vhost {} created", domain))
+}
+
+/// Delete a vhost
+#[tauri::command]
+pub fn delete_vhost(
+    domain: String,
+    cache: State<'_, ConfigCache>,
+    manager: State<'_, ServiceManager>,
+) -> Result<String, String> {
+    let config = cache.read()?;
+
+    // Check if domain exists
+    if !config.vhosts.iter().any(|v| v.domain == domain) {
+        return Err(format!("Vhost '{}' not found", domain));
+    }
+
+    // Delete vhost (removes conf, SSL cert, hosts entry)
+    crate::vhost::delete_vhost(&domain, &config)?;
+
+    // Remove from config
+    cache.write(|cfg| {
+        cfg.vhosts.retain(|v| v.domain != domain);
+    })?;
+
+    // Reload nginx if it's running
+    if manager.is_running("nginx") {
+        let config = cache.read()?;
+        let _ = crate::vhost::reload_nginx(&config);
+    }
+
+    Ok(format!("Vhost {} deleted", domain))
+}
+
+/// Toggle a vhost enabled/disabled
+#[tauri::command]
+pub fn toggle_vhost(
+    domain: String,
+    enabled: bool,
+    cache: State<'_, ConfigCache>,
+    manager: State<'_, ServiceManager>,
+) -> Result<String, String> {
+    let config = cache.read()?;
+
+    // Check if domain exists
+    if !config.vhosts.iter().any(|v| v.domain == domain) {
+        return Err(format!("Vhost '{}' not found", domain));
+    }
+
+    // Toggle on filesystem
+    crate::vhost::toggle_vhost(&domain, enabled, &config)?;
+
+    // Update config
+    cache.write(|cfg| {
+        if let Some(entry) = cfg.vhosts.iter_mut().find(|v| v.domain == domain) {
+            entry.enabled = enabled;
+        }
+    })?;
+
+    // Reload nginx if it's running
+    if manager.is_running("nginx") {
+        let config = cache.read()?;
+        let _ = crate::vhost::reload_nginx(&config);
+    }
+
+    let status = if enabled { "enabled" } else { "disabled" };
+    Ok(format!("Vhost {} {}", domain, status))
+}
+
+// ─── SSL / CA Commands ────────────────────────────────────────────
+
+/// Generate the local CA (if not already exists)
+#[tauri::command]
+pub fn generate_ca(cache: State<'_, ConfigCache>) -> Result<String, String> {
+    let config = cache.read()?;
+    crate::ssl::generate_ca(&config)
+}
+
+/// Install the local CA into Windows trusted root store
+#[tauri::command]
+pub fn install_ca(cache: State<'_, ConfigCache>) -> Result<String, String> {
+    let config = cache.read()?;
+    if !crate::ssl::ca_exists(&config) {
+        crate::ssl::generate_ca(&config)?;
+    }
+    crate::ssl::install_ca_to_trust_store(&config)
+}
+
+/// Check if CA is installed in Windows trust store
+#[tauri::command]
+pub fn check_ca_installed(cache: State<'_, ConfigCache>) -> Result<bool, String> {
+    let config = cache.read()?;
+    crate::ssl::is_ca_installed(&config)
 }

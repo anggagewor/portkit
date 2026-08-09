@@ -1,16 +1,11 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { onMounted } from 'vue'
 import { Sun, Moon, LayoutDashboard, Database, Globe, Settings } from '@lucide/vue'
 import { openUrl } from '@tauri-apps/plugin-opener'
-import DashboardPage from './pages/DashboardPage.vue'
-import DatabasePage from './pages/DatabasePage.vue'
-import VhostPage from './pages/VhostPage.vue'
-import SettingsPage from './pages/SettingsPage.vue'
+import { useRouter } from 'vue-router'
 import { useTheme } from './composables/useTheme'
 
-type Page = 'dashboard' | 'database' | 'vhost' | 'settings'
-
-const activePage = ref<Page>('dashboard')
+const router = useRouter()
 const { theme, toggleTheme, initTheme } = useTheme()
 
 onMounted(() => {
@@ -18,10 +13,10 @@ onMounted(() => {
 })
 
 const menuItems = [
-  { id: 'dashboard' as Page, label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'database' as Page, label: 'Database Manager', icon: Database },
-  { id: 'vhost' as Page, label: 'Vhost Management', icon: Globe },
-  { id: 'settings' as Page, label: 'Settings', icon: Settings },
+  { name: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { name: 'database', label: 'Database Manager', icon: Database },
+  { name: 'vhost', label: 'Vhost Management', icon: Globe },
+  { name: 'settings', label: 'Settings', icon: Settings },
 ]
 
 function openPurdia() {
@@ -40,18 +35,17 @@ function openPurdia() {
 
       <!-- Nav -->
       <nav class="flex-1 p-3 space-y-1">
-        <button
+        <router-link
           v-for="item in menuItems"
-          :key="item.id"
-          class="w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors cursor-pointer"
-          :class="activePage === item.id
-            ? 'bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300'
-            : 'text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800'"
-          @click="activePage = item.id"
+          :key="item.name"
+          :to="{ name: item.name }"
+          class="w-full flex items-center gap-3 px-3 py-2 text-sm font-medium rounded-lg transition-colors"
+          active-class="bg-primary-50 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300"
+          :class="$route.name !== item.name ? 'text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800' : ''"
         >
           <component :is="item.icon" class="w-4 h-4 shrink-0" />
           <span>{{ item.label }}</span>
-        </button>
+        </router-link>
       </nav>
 
       <!-- Footer -->
@@ -80,10 +74,7 @@ function openPurdia() {
 
     <!-- Main Content -->
     <main class="flex-1 overflow-y-auto p-6">
-      <DashboardPage v-if="activePage === 'dashboard'" />
-      <DatabasePage v-else-if="activePage === 'database'" />
-      <VhostPage v-else-if="activePage === 'vhost'" />
-      <SettingsPage v-else-if="activePage === 'settings'" />
+      <router-view />
     </main>
   </div>
 </template>

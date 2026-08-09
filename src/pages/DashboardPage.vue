@@ -1,34 +1,14 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
 import { BaseButton } from '@purdia/ui'
 import { RefreshCw } from '@lucide/vue'
-import type { AppState } from '../types'
-import { getAppState } from '../api'
 import ServiceCard from '../components/ServiceCard.vue'
 import SetupWizard from '../components/SetupWizard.vue'
+import { useServicePolling } from '../composables/useServicePolling'
 
-const state = ref<AppState | null>(null)
-const loading = ref(true)
-const error = ref('')
-
-async function refresh() {
-  try {
-    state.value = await getAppState()
-    error.value = ''
-  } catch (e: any) {
-    error.value = e?.toString() || 'Failed to load state'
-  }
-}
-
-onMounted(async () => {
-  await refresh()
-  loading.value = false
-})
+const { state, error, loading, refresh } = useServicePolling()
 
 async function onSetupComplete() {
-  loading.value = true
   await refresh()
-  loading.value = false
 }
 </script>
 

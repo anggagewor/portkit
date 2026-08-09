@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 /// Returns the config file path: ~/.config/portkit/settings.json
 fn config_path() -> PathBuf {
@@ -35,7 +36,16 @@ pub struct Settings {
     pub start_minimized: bool,
     pub start_with_windows: bool,
     pub auto_start_services: bool,
+    /// Minimum port for PHP-CGI instances (default: 9000)
+    #[serde(default = "default_php_port_min")]
+    pub php_port_min: u16,
+    /// Maximum port for PHP-CGI instances (default: 9099)
+    #[serde(default = "default_php_port_max")]
+    pub php_port_max: u16,
 }
+
+fn default_php_port_min() -> u16 { 9000 }
+fn default_php_port_max() -> u16 { 9099 }
 
 impl Default for Settings {
     fn default() -> Self {
@@ -43,6 +53,8 @@ impl Default for Settings {
             start_minimized: false,
             start_with_windows: false,
             auto_start_services: false,
+            php_port_min: 9000,
+            php_port_max: 9099,
         }
     }
 }
@@ -58,6 +70,23 @@ pub struct Credentials {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VhostEntry {
+    pub domain: String,
+    pub root: String,
+    #[serde(default)]
+    pub php_version: Option<String>,
+    #[serde(default)]
+    pub php_port: Option<u16>,
+    #[serde(default = "default_ssl")]
+    pub ssl: bool,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_ssl() -> bool { true }
+fn default_enabled() -> bool { true }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortkitConfig {
     /// Base path where all services live. Empty string = not configured yet.
     pub base_path: String,
@@ -69,6 +98,9 @@ pub struct PortkitConfig {
     pub settings: Settings,
     #[serde(default)]
     pub credentials: Credentials,
+    /// Virtual hosts managed by Portkit
+    #[serde(default)]
+    pub vhosts: Vec<VhostEntry>,
 }
 
 impl PortkitConfig {
@@ -112,6 +144,7 @@ impl PortkitConfig {
             www_path: String::new(),
             settings: Settings::default(),
             credentials: Credentials::default(),
+            vhosts: Vec::new(),
         }
     }
 
@@ -177,6 +210,7 @@ impl PortkitConfig {
             www_path,
             settings: Settings::default(),
             credentials: Credentials::default(),
+            vhosts: Vec::new(),
         }
     }
 
@@ -245,7 +279,7 @@ fn chrono_timestamp() -> String {
 pub fn scaffold_workspace(base_path: &str) -> Result<(), String> {
     let base = Path::new(base_path);
 
-    let dirs = ["bin", "config", "php", "nginx", "mariadb", "nodejs", "www", "data", "data/mariadb"];
+    let dirs = ["bin", "config", "config/vhosts", "config/ssl", "php", "nginx", "mariadb", "nodejs", "www", "data", "data/mariadb"];
 
     for dir in &dirs {
         let dir_path = base.join(dir);
@@ -301,4 +335,54 @@ pub fn scan_versions(versions_dir: &str) -> Result<Vec<String>, String> {
 
     versions.sort();
     Ok(versions)
+}
+
+/// Thread-safe config cache. Avoids reading from disk on every command invocation.
+/// Wraps PortkitConfig in an RwLock so multiple readers can access simultaneously,
+/// and writers get exclusive access to update + persist.
+pub struct ConfigCache {
+    inner: RwLock<PortkitConfig>,
+}
+
+impl ConfigCache {
+    /// Create a new ConfigCache, loading the initial config from disk.
+    pub fn new() -> Result<Self, String> {
+        let config = PortkitConfig::load()?;
+        Ok(Self {
+            inner: RwLock::new(config),
+        })
+    }
+
+    /// Get a read-only clone of the current config (no disk I/O).
+    pub fn read(&self) -> Result<PortkitConfig, String> {
+        let guard = self.inner.read().map_err(|e| format!("Config lock poisoned: {}", e))?;
+        Ok(guard.clone())
+    }
+
+    /// Update the config using a closure, then persist to disk.
+    /// The closure receives a mutable reference to the config.
+    pub fn write<F>(&self, updater: F) -> Result<(), String>
+    where
+        F: FnOnce(&mut PortkitConfig),
+    {
+        let mut guard = self.inner.write().map_err(|e| format!("Config lock poisoned: {}", e))?;
+        updater(&mut guard);
+        guard.save()
+    }
+
+    /// Replace the entire config (e.g., after setup_workspace or reset).
+    pub fn replace(&self, new_config: PortkitConfig) -> Result<(), String> {
+        let mut guard = self.inner.write().map_err(|e| format!("Config lock poisoned: {}", e))?;
+        new_config.save()?;
+        *guard = new_config;
+        Ok(())
+    }
+
+    /// Force reload from disk (useful after external changes).
+    pub fn reload(&self) -> Result<(), String> {
+        let fresh = PortkitConfig::load()?;
+        let mut guard = self.inner.write().map_err(|e| format!("Config lock poisoned: {}", e))?;
+        *guard = fresh;
+        Ok(())
+    }
 }

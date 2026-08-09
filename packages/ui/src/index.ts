@@ -15,7 +15,8 @@ export { default as BaseContextMenu } from './components/BaseContextMenu.vue'
 export { default as BaseDatePicker } from './components/BaseDatePicker.vue'
 export { default as BaseDivider } from './components/BaseDivider.vue'
 export { default as BaseDrawer } from './components/BaseDrawer.vue'
-export { default as BaseEditor } from './components/BaseEditor.vue'
+// BaseEditor excluded - requires @tiptap/* dependencies not used by portkit
+// export { default as BaseEditor } from './components/BaseEditor.vue'
 export { default as BaseEmptyState } from './components/BaseEmptyState.vue'
 export { default as BaseFileUpload } from './components/BaseFileUpload.vue'
 export { default as BaseInput } from './components/BaseInput.vue'
@@ -74,7 +75,7 @@ export type {
   DividerPosition,
 } from './components/BaseDivider.vue'
 export type { DrawerPosition, DrawerSize } from './components/BaseDrawer.vue'
-export type { EditorVariant, EditorSize } from './components/BaseEditor.vue'
+// export type { EditorVariant, EditorSize } from './components/BaseEditor.vue'
 export type { EmptyStateSize } from './components/BaseEmptyState.vue'
 export type { FileUploadVariant, FileUploadSize, UploadFile } from './components/BaseFileUpload.vue'
 export type { InputVariant, InputSize } from './components/BaseInput.vue'

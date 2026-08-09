@@ -92,10 +92,19 @@ async function handleToggle() {
     emit('refresh')
   } catch (e: any) {
     const msg = e?.toString() || 'Unknown error'
-    if (msg.includes('MARIADB_NOT_INITIALIZED')) {
+    // Parse structured error from backend
+    let errorCode = ''
+    try {
+      const parsed = JSON.parse(msg)
+      errorCode = parsed.code || ''
+    } catch {
+      // Legacy string error fallback
+      errorCode = msg.includes('MARIADB_NOT_INITIALIZED') ? 'MARIADB_NOT_INITIALIZED' : ''
+    }
+    if (errorCode === 'MARIADB_NOT_INITIALIZED') {
       showMariadbSetup.value = true
     } else {
-      error.value = msg
+      error.value = errorCode ? (JSON.parse(msg).message || msg) : msg
     }
   } finally {
     loading.value = false

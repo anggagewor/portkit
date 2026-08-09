@@ -82,3 +82,49 @@ export async function dbDescribeTable(database: string, table: string): Promise<
 export async function dbRunQuery(sql: string, database?: string): Promise<QueryResult> {
   return invoke<QueryResult>('db_run_query', { sql, database: database || null })
 }
+
+// ─── Vhost Management ─────────────────────────────────────────────
+
+import type { VhostEntry } from './types'
+
+export async function listVhosts(): Promise<VhostEntry[]> {
+  return invoke<VhostEntry[]>('list_vhosts')
+}
+
+export async function createVhost(
+  domain: string,
+  root: string,
+  phpVersion: string | null,
+  phpPort: number | null,
+  ssl: boolean,
+): Promise<string> {
+  return invoke<string>('create_vhost', {
+    domain,
+    root,
+    phpVersion,
+    phpPort,
+    ssl,
+  })
+}
+
+export async function deleteVhost(domain: string): Promise<string> {
+  return invoke<string>('delete_vhost', { domain })
+}
+
+export async function toggleVhost(domain: string, enabled: boolean): Promise<string> {
+  return invoke<string>('toggle_vhost', { domain, enabled })
+}
+
+// ─── SSL / CA ─────────────────────────────────────────────────────
+
+export async function generateCa(): Promise<string> {
+  return invoke<string>('generate_ca')
+}
+
+export async function installCa(): Promise<string> {
+  return invoke<string>('install_ca')
+}
+
+export async function checkCaInstalled(): Promise<boolean> {
+  return invoke<boolean>('check_ca_installed')
+}

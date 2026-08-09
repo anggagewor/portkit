@@ -4,6 +4,26 @@ use serde::Serialize;
 use crate::config::PortkitConfig;
 use crate::mariadb as mariadb_init;
 
+/// Validate a SQL identifier (database/table name) to prevent injection.
+/// Only allows alphanumeric characters, underscores, hyphens, and dots.
+fn validate_identifier(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Identifier cannot be empty".to_string());
+    }
+    if name.len() > 64 {
+        return Err("Identifier too long (max 64 characters)".to_string());
+    }
+    if !name.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-' || c == '.') {
+        return Err(format!("Invalid identifier '{}': only alphanumeric, underscore, hyphen, and dot are allowed", name));
+    }
+    Ok(())
+}
+
+/// Escape a SQL identifier by doubling backticks
+fn escape_identifier(name: &str) -> String {
+    name.replace('`', "``")
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct QueryResult {
     pub columns: Vec<String>,
@@ -42,6 +62,11 @@ fn get_active_password() -> Result<String, String> {
 
 /// Execute a SQL query and return parsed results
 pub fn execute_query(sql: &str, database: Option<&str>) -> Result<QueryResult, String> {
+    // Validate database name if provided
+    if let Some(db) = database {
+        validate_identifier(db)?;
+    }
+
     let cli = get_mariadb_cli()?;
     let password = get_active_password()?;
 
@@ -91,6 +116,7 @@ pub fn list_databases() -> Result<Vec<String>, String> {
 
 /// List tables in a database
 pub fn list_tables(database: &str) -> Result<Vec<String>, String> {
+    validate_identifier(database)?;
     let result = execute_query("SHOW TABLES", Some(database))?;
     if let Some(err) = result.error {
         return Err(err);
@@ -100,7 +126,9 @@ pub fn list_tables(database: &str) -> Result<Vec<String>, String> {
 
 /// Get table structure
 pub fn describe_table(database: &str, table: &str) -> Result<QueryResult, String> {
-    let sql = format!("DESCRIBE `{}`", table);
+    validate_identifier(database)?;
+    validate_identifier(table)?;
+    let sql = format!("DESCRIBE `{}`", escape_identifier(table));
     execute_query(&sql, Some(database))
 }
 

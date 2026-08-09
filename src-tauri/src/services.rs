@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::config::PortkitConfig;
+use crate::error::{AppError, ErrorCode};
 
 const PHP_FPM_BASE_PORT: u16 = 9000;
 
@@ -37,16 +38,16 @@ impl ServiceManager {
 
     pub fn start_service(&self, service_id: &str, config: &PortkitConfig) -> Result<String, String> {
         let service = config.services.get(service_id)
-            .ok_or_else(|| format!("Service '{}' not found in config", service_id))?;
+            .ok_or_else(|| String::from(AppError::service_not_found(service_id)))?;
 
         // Block non-startable services
         match service_id {
-            "node" => return Err("Node.js is a runtime, not a service.".to_string()),
-            "php" => return Err("Use 'Start FPM' on individual PHP versions instead.".to_string()),
+            "node" => return Err(String::from(AppError::new(ErrorCode::ServiceNotStartable, "Node.js is a runtime, not a service."))),
+            "php" => return Err(String::from(AppError::new(ErrorCode::ServiceNotStartable, "Use 'Start FPM' on individual PHP versions instead."))),
             "mariadb" => {
                 let active_version = &service.active_version;
                 if !config.credentials.mariadb_initialized.get(active_version).copied().unwrap_or(false) {
-                    return Err("MARIADB_NOT_INITIALIZED".to_string());
+                    return Err(String::from(AppError::mariadb_not_initialized()));
                 }
             }
             _ => {}
@@ -56,14 +57,14 @@ impl ServiceManager {
         {
             let procs = self.processes.lock().map_err(|e| e.to_string())?;
             if procs.contains_key(service_id) {
-                return Err(format!("{} is already running", service.name));
+                return Err(String::from(AppError::service_already_running(&service.name)));
             }
         }
 
         let bin_link = service.bin_link.replace('/', "\\");
         let exe_path = Path::new(&bin_link).join(&service.executable);
         if !exe_path.exists() {
-            return Err(format!("Executable not found: {}", exe_path.display()));
+            return Err(String::from(AppError::new(ErrorCode::ExecutableNotFound, format!("Executable not found: {}", exe_path.display()))));
         }
 
         let mut cmd = Command::new(&exe_path);
@@ -94,7 +95,7 @@ impl ServiceManager {
 
     pub fn stop_service(&self, service_id: &str, config: &PortkitConfig) -> Result<String, String> {
         let service = config.services.get(service_id)
-            .ok_or_else(|| format!("Service '{}' not found in config", service_id))?;
+            .ok_or_else(|| String::from(AppError::service_not_found(service_id)))?;
 
         let mut procs = self.processes.lock().map_err(|e| e.to_string())?;
 
@@ -109,7 +110,7 @@ impl ServiceManager {
         }
 
         let child = procs.get_mut(service_id)
-            .ok_or_else(|| format!("{} is not running", service.name))?;
+            .ok_or_else(|| String::from(AppError::service_not_running(&service.name)))?;
 
         child.kill().map_err(|e| format!("Failed to stop {}: {}", service.name, e))?;
         procs.remove(service_id);
@@ -173,12 +174,12 @@ impl ServiceManager {
     // ─── PHP FPM Management ───────────────────────────────────────────
 
     /// Start a PHP-CGI instance for a specific version
-    pub fn start_php_fpm(&self, version: &str, php_versions_dir: &str) -> Result<PhpInstance, String> {
+    pub fn start_php_fpm(&self, version: &str, php_versions_dir: &str, port_min: u16, port_max: u16) -> Result<PhpInstance, String> {
         // Check if already running
         {
             let instances = self.php_instances.lock().map_err(|e| e.to_string())?;
             if let Some((_, port)) = instances.get(version) {
-                return Err(format!("PHP {} is already running on port {}", version, port));
+                return Err(String::from(AppError::new(ErrorCode::PhpAlreadyRunning, format!("PHP {} is already running on port {}", version, port))));
             }
         }
 
@@ -186,11 +187,11 @@ impl ServiceManager {
         let version_dir = Path::new(php_versions_dir).join(version);
         let exe_path = version_dir.join("php-cgi.exe");
         if !exe_path.exists() {
-            return Err(format!("php-cgi.exe not found in {}", version_dir.display()));
+            return Err(String::from(AppError::new(ErrorCode::PhpCgiNotFound, format!("php-cgi.exe not found in {}", version_dir.display()))));
         }
 
-        // Assign a port
-        let port = self.next_php_port()?;
+        // Assign a port from configurable range
+        let port = self.next_php_port(port_min, port_max)?;
         let bind = format!("127.0.0.1:{}", port);
 
         let child = Command::new(&exe_path)
@@ -213,7 +214,7 @@ impl ServiceManager {
         let mut instances = self.php_instances.lock().map_err(|e| e.to_string())?;
 
         let (child, port) = instances.get_mut(version)
-            .ok_or_else(|| format!("PHP {} is not running", version))?;
+            .ok_or_else(|| String::from(AppError::new(ErrorCode::PhpNotRunning, format!("PHP {} is not running", version))))?;
 
         let p = *port;
         child.kill().map_err(|e| format!("Failed to stop PHP {}: {}", version, e))?;
@@ -262,10 +263,15 @@ impl ServiceManager {
         }).collect()
     }
 
-    /// Get next available port for PHP-CGI
-    fn next_php_port(&self) -> Result<u16, String> {
+    /// Get next available port for PHP-CGI within configured range
+    fn next_php_port(&self, port_min: u16, port_max: u16) -> Result<u16, String> {
         let mut next = self.php_next_port.lock().map_err(|e| e.to_string())?;
         let instances = self.php_instances.lock().map_err(|e| e.to_string())?;
+
+        // Reset next to port_min if it's below the configured range
+        if *next < port_min {
+            *next = port_min;
+        }
 
         // Find a port not in use
         let used_ports: Vec<u16> = instances.values().map(|(_, p)| *p).collect();
@@ -277,8 +283,11 @@ impl ServiceManager {
                 return Ok(port);
             }
             port += 1;
-            if port > 9099 {
-                return Err("No available ports for PHP-CGI (9000-9099 exhausted)".to_string());
+            if port > port_max {
+                return Err(String::from(AppError::new(
+                    ErrorCode::PhpNoPortsAvailable,
+                    format!("No available ports for PHP-CGI ({}-{} exhausted)", port_min, port_max),
+                )));
             }
         }
     }
