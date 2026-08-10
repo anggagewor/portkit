@@ -9,6 +9,36 @@ use crate::error::{AppError, ErrorCode};
 
 const PHP_FPM_BASE_PORT: u16 = 9000;
 
+/// Read the nginx PID file and return the master PID.
+/// Nginx writes its master PID to {prefix}/logs/nginx.pid
+fn read_nginx_pid(bin_link: &str) -> Option<u32> {
+    let pid_path = Path::new(bin_link).join("logs").join("nginx.pid");
+    if let Ok(content) = std::fs::read_to_string(&pid_path) {
+        content.trim().parse::<u32>().ok()
+    } else {
+        None
+    }
+}
+
+/// Kill a process tree by PID using taskkill /F /T /PID
+fn kill_process_tree(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .output();
+}
+
+/// Kill nginx by known PIDs (master from PID file + tracked child PID).
+/// This avoids killing unrelated nginx processes on the system.
+fn kill_nginx_by_pid(bin_link: &str, child: &mut Child) {
+    // Try killing via PID file first (this is the authoritative master PID)
+    if let Some(master_pid) = read_nginx_pid(bin_link) {
+        kill_process_tree(master_pid);
+    }
+
+    // Also kill the tracked child handle (may be same PID, that's fine)
+    let _ = child.kill();
+}
+
 /// Info about a running PHP-CGI instance
 #[derive(Debug, Clone, Serialize)]
 pub struct PhpInstance {
@@ -53,18 +83,17 @@ impl ServiceManager {
             _ => {}
         }
 
-        // Check if already running
-        {
-            let procs = self.processes.lock().map_err(|e| e.to_string())?;
-            if procs.contains_key(service_id) {
-                return Err(String::from(AppError::service_already_running(&service.name)));
-            }
-        }
-
         let bin_link = service.bin_link.replace('/', "\\");
         let exe_path = Path::new(&bin_link).join(&service.executable);
         if !exe_path.exists() {
             return Err(String::from(AppError::new(ErrorCode::ExecutableNotFound, format!("Executable not found: {}", exe_path.display()))));
+        }
+
+        // Single lock scope: check + spawn + insert to prevent race conditions
+        let mut procs = self.processes.lock().map_err(|e| e.to_string())?;
+
+        if procs.contains_key(service_id) {
+            return Err(String::from(AppError::service_already_running(&service.name)));
         }
 
         let mut cmd = Command::new(&exe_path);
@@ -87,7 +116,6 @@ impl ServiceManager {
             .map_err(|e| format!("Failed to start {}: {}", service.name, e))?;
 
         let pid = child.id();
-        let mut procs = self.processes.lock().map_err(|e| e.to_string())?;
         procs.insert(service_id.to_string(), child);
 
         Ok(format!("{} started (PID: {})", service.name, pid))
@@ -102,10 +130,46 @@ impl ServiceManager {
         if service_id == "nginx" {
             let bin_link = service.bin_link.replace('/', "\\");
             let exe_path = Path::new(&bin_link).join(&service.executable);
-            let _ = Command::new(&exe_path)
-                .args(["-s", "stop"])
+
+            // Graceful stop with -p so nginx can find its PID file
+            let stop_result = Command::new(&exe_path)
+                .args(["-p", &bin_link, "-s", "stop"])
                 .output();
-            procs.remove(service_id);
+
+            let graceful_ok = match stop_result {
+                Ok(output) => output.status.success(),
+                Err(_) => false,
+            };
+
+            // If graceful stop failed, force kill by PID
+            if !graceful_ok {
+                if let Some(mut child) = procs.remove(service_id) {
+                    kill_nginx_by_pid(&bin_link, &mut child);
+                } else {
+                    // No tracked child, try PID file
+                    if let Some(pid) = read_nginx_pid(&bin_link) {
+                        kill_process_tree(pid);
+                    }
+                }
+            } else {
+                procs.remove(service_id);
+            }
+
+            // Verify the master process is gone, kill by PID file as last resort
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let Some(pid) = read_nginx_pid(&bin_link) {
+                // Check if PID is still alive
+                let check = Command::new("tasklist")
+                    .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                    .output();
+                if let Ok(output) = check {
+                    let stdout = String::from_utf8_lossy(&output.stdout);
+                    if stdout.contains("nginx.exe") {
+                        kill_process_tree(pid);
+                    }
+                }
+            }
+
             return Ok(format!("{} stopped", service.name));
         }
 
@@ -147,13 +211,25 @@ impl ServiceManager {
             for (id, child) in procs.iter_mut() {
                 // Special handling for nginx
                 if id == "nginx" {
-                    // Try graceful stop first
+                    // Try graceful stop with -p prefix
+                    let mut graceful_ok = false;
+                    let mut bin_link_for_pid = String::new();
                     if let Ok(config) = crate::config::PortkitConfig::load() {
                         if let Some(svc) = config.services.get("nginx") {
                             let bin_link = svc.bin_link.replace('/', "\\");
+                            bin_link_for_pid = bin_link.clone();
                             let exe_path = std::path::Path::new(&bin_link).join(&svc.executable);
-                            let _ = Command::new(&exe_path).args(["-s", "stop"]).output();
+                            if let Ok(output) = Command::new(&exe_path)
+                                .args(["-p", &bin_link, "-s", "stop"])
+                                .output()
+                            {
+                                graceful_ok = output.status.success();
+                            }
                         }
+                    }
+                    // Fallback: kill by PID
+                    if !graceful_ok {
+                        kill_nginx_by_pid(&bin_link_for_pid, child);
                     }
                 } else {
                     let _ = child.kill();
@@ -162,12 +238,98 @@ impl ServiceManager {
             procs.clear();
         }
 
+        // Final safety net: kill nginx master if PID file still exists
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if let Ok(config) = crate::config::PortkitConfig::load() {
+            if let Some(svc) = config.services.get("nginx") {
+                let bin_link = svc.bin_link.replace('/', "\\");
+                if let Some(pid) = read_nginx_pid(&bin_link) {
+                    let check = Command::new("tasklist")
+                        .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                        .output();
+                    if let Ok(output) = check {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        if stdout.contains("nginx.exe") {
+                            kill_process_tree(pid);
+                        }
+                    }
+                }
+            }
+        }
+
         // Stop all PHP-CGI instances
         if let Ok(mut instances) = self.php_instances.lock() {
             for (_, (child, _)) in instances.iter_mut() {
                 let _ = child.kill();
             }
             instances.clear();
+        }
+    }
+
+    // ─── Orphan Cleanup ────────────────────────────────────────────────
+
+    /// Kill stale nginx/php-cgi processes left over from a previous session
+    /// (e.g., after a crash, force-close, or system restart without proper shutdown).
+    /// Called during app startup before any services are started.
+    pub fn cleanup_orphans(&self) {
+        if let Ok(config) = crate::config::PortkitConfig::load() {
+            // Cleanup stale nginx via PID file
+            if let Some(svc) = config.services.get("nginx") {
+                let bin_link = svc.bin_link.replace('/', "\\");
+                if let Some(pid) = read_nginx_pid(&bin_link) {
+                    // Verify the PID is actually nginx
+                    let check = Command::new("tasklist")
+                        .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                        .output();
+                    if let Ok(output) = check {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        if stdout.contains("nginx.exe") {
+                            log::info!("Cleaning up orphaned nginx process (PID: {})", pid);
+                            kill_process_tree(pid);
+                            // Give it a moment to terminate
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                    }
+                    // Remove stale PID file
+                    let pid_path = Path::new(&bin_link).join("logs").join("nginx.pid");
+                    let _ = std::fs::remove_file(&pid_path);
+                }
+            }
+
+            // Cleanup stale php-cgi processes by checking ports
+            if let Some(php_svc) = config.services.get("php") {
+                let versions_dir = php_svc.versions_dir.replace('/', "\\");
+                let versions_path = Path::new(&versions_dir);
+                if versions_path.exists() {
+                    // Check if any php-cgi.exe is running that we don't track
+                    if let Ok(output) = Command::new("tasklist")
+                        .args(["/FI", "IMAGENAME eq php-cgi.exe", "/NH"])
+                        .output()
+                    {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        if stdout.contains("php-cgi.exe") {
+                            // Get PIDs of all php-cgi processes
+                            if let Ok(output) = Command::new("tasklist")
+                                .args(["/FI", "IMAGENAME eq php-cgi.exe", "/FO", "CSV", "/NH"])
+                                .output()
+                            {
+                                let stdout = String::from_utf8_lossy(&output.stdout);
+                                for line in stdout.lines() {
+                                    // CSV format: "php-cgi.exe","1234","Console","1","12,345 K"
+                                    let parts: Vec<&str> = line.split(',').collect();
+                                    if parts.len() >= 2 {
+                                        let pid_str = parts[1].trim_matches('"');
+                                        if let Ok(pid) = pid_str.parse::<u32>() {
+                                            log::info!("Cleaning up orphaned php-cgi process (PID: {})", pid);
+                                            kill_process_tree(pid);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

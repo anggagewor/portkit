@@ -36,6 +36,11 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            // Clean up orphaned processes from previous sessions
+            let manager = app.state::<ServiceManager>();
+            manager.cleanup_orphans();
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
