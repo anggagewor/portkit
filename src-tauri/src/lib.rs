@@ -1,16 +1,16 @@
 mod autostart;
 mod commands;
-mod config;
-mod crypto;
+pub mod config;
+pub mod crypto;
 mod db;
 mod downloader;
 mod error;
-mod junction;
+pub mod junction;
 mod logs;
 mod mariadb;
 mod phpext;
 #[allow(dead_code)]
-mod path;
+pub mod path;
 mod services;
 mod ssl;
 mod vhost;

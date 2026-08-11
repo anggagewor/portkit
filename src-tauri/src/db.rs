@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io;
 use std::process::Command;
 use serde::Serialize;
 
@@ -235,10 +235,7 @@ pub fn import_database(database: &str, sql_path: &str) -> Result<String, String>
 
     let cli = get_mariadb_cli()?;
 
-    // Read the SQL file and pipe it
-    let sql_content =
-        std::fs::read_to_string(sql_path).map_err(|e| format!("Failed to read SQL file: {}", e))?;
-
+    // Stream the SQL file directly to mariadb stdin to avoid OOM on large files
     let mut child = Command::new(&cli)
         .args(["-u", "root", &format!("-p{}", password), "-D", database])
         .stdin(std::process::Stdio::piped())
@@ -247,10 +244,13 @@ pub fn import_database(database: &str, sql_path: &str) -> Result<String, String>
         .spawn()
         .map_err(|e| format!("Failed to start import: {}", e))?;
 
+    // Stream file to stdin in chunks instead of reading entire file into memory
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(sql_content.as_bytes())
-            .map_err(|e| format!("Failed to write to stdin: {}", e))?;
+        let mut file = std::fs::File::open(sql_path)
+            .map_err(|e| format!("Failed to open SQL file: {}", e))?;
+        io::copy(&mut file, &mut stdin)
+            .map_err(|e| format!("Failed to stream SQL file to stdin: {}", e))?;
+        // stdin is dropped here, closing the pipe
     }
 
     let output = child

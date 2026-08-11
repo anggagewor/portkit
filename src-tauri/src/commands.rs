@@ -83,7 +83,11 @@ pub fn setup_workspace(base_path: String, cache: State<'_, ConfigCache>) -> Resu
 
     // Create configured config and update cache
     let config = PortkitConfig::from_base_path(&base);
-    cache.replace(config)?;
+    cache.replace(config.clone())?;
+
+    // Unblock scripts in all existing version directories (fixes .ps1 Zone.Identifier
+    // blocks for versions downloaded before this fix or copied from another machine)
+    unblock_existing_versions(&config);
 
     Ok(format!("Workspace created at {}", base))
 }
@@ -272,14 +276,17 @@ pub fn get_php_instances(
 
 /// Initialize MariaDB for a specific version (first-time setup)
 #[tauri::command]
-pub fn initialize_mariadb(version: String, password: String) -> Result<String, String> {
+pub fn initialize_mariadb(version: String, password: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
     if password.is_empty() {
         return Err("Password cannot be empty".to_string());
     }
     if version.is_empty() {
         return Err("Version is required".to_string());
     }
-    crate::mariadb::initialize(&version, &password)
+    let result = crate::mariadb::initialize(&version, &password)?;
+    // Reload cache since mariadb::initialize() writes directly to disk
+    cache.reload()?;
+    Ok(result)
 }
 
 /// Check if a specific MariaDB version has been initialized
@@ -668,4 +675,50 @@ pub fn remove_download_entry(
     })?;
 
     Ok("Download entry removed".to_string())
+}
+
+// ─── Internal Helpers ─────────────────────────────────────────────
+
+/// Unblock .ps1/.cmd/.bat/.exe scripts in all existing service version directories.
+/// Removes Zone.Identifier ADS (mark-of-the-web) that causes PowerShell to block
+/// scripts under RemoteSigned execution policy. Called during setup_workspace to fix
+/// versions that were downloaded/extracted before this unblock logic was added.
+fn unblock_existing_versions(config: &PortkitConfig) {
+    for service in config.services.values() {
+        let versions_dir = service.versions_dir.replace('/', "\\");
+        let path = std::path::Path::new(&versions_dir);
+        if !path.exists() {
+            continue;
+        }
+
+        // Unblock all script files recursively in the versions directory
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-Command",
+                &format!(
+                    "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
+                    versions_dir
+                ),
+            ])
+            .output();
+    }
+
+    // Also unblock scripts in the bin directory (junctions point here)
+    let bin_path = config.bin_path.replace('/', "\\");
+    let bin_dir = std::path::Path::new(&bin_path);
+    if bin_dir.exists() {
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-Command",
+                &format!(
+                    "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
+                    bin_path
+                ),
+            ])
+            .output();
+    }
 }

@@ -37,13 +37,20 @@ pub async fn download_and_extract(
         return Err(format!("Version '{}' already exists", version_name));
     }
 
-    // Download to temp file with progress
+    // Download to temp file with progress (use unique suffix to prevent collision on concurrent/retry)
     let temp_dir = std::env::temp_dir();
-    let temp_file = temp_dir.join(format!("portkit_{}.zip", version_name));
+    let unique_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let temp_file = temp_dir.join(format!("portkit_{}_{}.zip", version_name, unique_id));
 
     emit_progress(app, service_id, version_name, 0, 0, 0, "downloading", "Starting download...");
 
-    download_file_with_progress(app, url, &temp_file, service_id, version_name).await?;
+    if let Err(e) = download_file_with_progress(app, url, &temp_file, service_id, version_name).await {
+        let _ = fs::remove_file(&temp_file); // Cleanup on download failure
+        return Err(e);
+    }
 
     // Extract
     emit_progress(app, service_id, version_name, 0, 0, 99, "extracting", "Extracting archive...");
@@ -52,14 +59,17 @@ pub async fn download_and_extract(
     let target_dir_owned = target_dir.to_string();
     let version_owned = version_name.to_string();
 
-    tokio::task::spawn_blocking(move || {
+    let extract_result = tokio::task::spawn_blocking(move || {
         extract_zip(&temp_file_str, &target_dir_owned, &version_owned)
     })
     .await
-    .map_err(|e| format!("Extract task failed: {}", e))??;
+    .map_err(|e| format!("Extract task failed: {}", e))
+    .and_then(|r| r);
 
-    // Cleanup
+    // Always cleanup temp file regardless of extraction result
     let _ = fs::remove_file(&temp_file);
+
+    extract_result?;
 
     emit_progress(app, service_id, version_name, 0, 0, 100, "done", "Complete!");
 
@@ -210,5 +220,29 @@ fn extract_zip(zip_path: &str, target_dir: &str, version_name: &str) -> Result<(
             .map_err(|e| format!("Failed to rename extracted folder: {}", e))?;
     }
 
+    // Remove Zone.Identifier ADS (mark-of-the-web) from script files so PowerShell
+    // doesn't block them with "not digitally signed" errors under RemoteSigned policy.
+    unblock_scripts(&final_dest);
+
     Ok(())
+}
+
+/// Remove Zone.Identifier alternate data streams from .ps1, .cmd, .bat, .exe files
+/// in the extracted directory. This prevents PowerShell execution policy blocks on
+/// scripts that were downloaded from the internet.
+fn unblock_scripts(dir: &Path) {
+    let dir_str = dir.to_string_lossy().to_string();
+
+    // Use PowerShell to recursively unblock all script/executable files
+    let _ = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-Command",
+            &format!(
+                "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe | Unblock-File -ErrorAction SilentlyContinue",
+                dir_str
+            ),
+        ])
+        .output();
 }

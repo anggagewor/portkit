@@ -74,6 +74,9 @@ pub fn toggle_extension(
     let content =
         fs::read_to_string(&ini_path).map_err(|e| format!("Failed to read php.ini: {}", e))?;
 
+    // Detect original line ending style (CRLF vs LF)
+    let line_ending = if content.contains("\r\n") { "\r\n" } else { "\n" };
+
     let new_content: String = content
         .lines()
         .map(|line| {
@@ -92,7 +95,7 @@ pub fn toggle_extension(
             line.to_string()
         })
         .collect::<Vec<_>>()
-        .join("\n");
+        .join(line_ending);
 
     fs::write(&ini_path, new_content).map_err(|e| format!("Failed to write php.ini: {}", e))?;
 

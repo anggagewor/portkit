@@ -148,18 +148,23 @@ impl PortkitConfig {
         }
     }
 
-    /// Build a configured config from a base_path
+    /// Build a configured config from a base_path.
+    /// If the workspace already exists (e.g., re-setup), detect existing junctions,
+    /// preserve credentials, and preserve vhosts.
     pub fn from_base_path(base_path: &str) -> Self {
         let base = base_path.replace('\\', "/");
         let bin_path = format!("{}/bin", base);
         let www_path = format!("{}/www", base);
+
+        // Try to load existing config to preserve credentials, vhosts, settings
+        let existing = Self::load().ok();
 
         let mut services: HashMap<String, ServiceConfig> = HashMap::new();
 
         services.insert("nginx".to_string(), ServiceConfig {
             name: "Nginx".to_string(),
             versions_dir: format!("{}/nginx", base),
-            active_version: String::new(),
+            active_version: detect_active_version(&format!("{}/bin/nginx", base), &format!("{}/nginx", base)),
             bin_link: format!("{}/bin/nginx", base),
             executable: "nginx.exe".to_string(),
             port: Some(80),
@@ -170,7 +175,7 @@ impl PortkitConfig {
         services.insert("mariadb".to_string(), ServiceConfig {
             name: "MariaDB".to_string(),
             versions_dir: format!("{}/mariadb", base),
-            active_version: String::new(),
+            active_version: detect_active_version(&format!("{}/bin/mariadb", base), &format!("{}/mariadb", base)),
             bin_link: format!("{}/bin/mariadb", base),
             executable: "bin/mariadbd.exe".to_string(),
             port: Some(3306),
@@ -181,7 +186,7 @@ impl PortkitConfig {
         services.insert("php".to_string(), ServiceConfig {
             name: "PHP".to_string(),
             versions_dir: format!("{}/php", base),
-            active_version: String::new(),
+            active_version: detect_active_version(&format!("{}/bin/php", base), &format!("{}/php", base)),
             bin_link: format!("{}/bin/php", base),
             executable: "php-cgi.exe".to_string(),
             port: Some(9000),
@@ -192,7 +197,7 @@ impl PortkitConfig {
         services.insert("node".to_string(), ServiceConfig {
             name: "Node.js".to_string(),
             versions_dir: format!("{}/nodejs", base),
-            active_version: String::new(),
+            active_version: detect_active_version(&format!("{}/bin/node", base), &format!("{}/nodejs", base)),
             bin_link: format!("{}/bin/node", base),
             executable: "node.exe".to_string(),
             port: None,
@@ -202,15 +207,33 @@ impl PortkitConfig {
 
         let default = Self::default_config();
 
+        // Preserve existing credentials, vhosts, and settings if same base_path
+        // Use case-insensitive comparison for Windows path compatibility
+        let (credentials, vhosts, settings) = match existing {
+            Some(ref old) if old.base_path.eq_ignore_ascii_case(&base) => (
+                old.credentials.clone(),
+                old.vhosts.clone(),
+                old.settings.clone(),
+            ),
+            _ => (Credentials::default(), Vec::new(), Settings::default()),
+        };
+
+        // Also try to recover vhosts from filesystem if config was lost
+        let vhosts = if vhosts.is_empty() {
+            recover_vhosts_from_filesystem(&base)
+        } else {
+            vhosts
+        };
+
         Self {
             base_path: base.clone(),
             bin_path,
             services,
             download_registry: default.download_registry,
             www_path,
-            settings: Settings::default(),
-            credentials: Credentials::default(),
-            vhosts: Vec::new(),
+            settings,
+            credentials,
+            vhosts,
         }
     }
 
@@ -266,6 +289,133 @@ impl PortkitConfig {
     }
 }
 
+/// Detect the active version for a service by reading the junction target.
+/// If the junction at bin_link points to a subdirectory of versions_dir,
+/// extract the version name from it. Returns empty string if no junction or broken.
+fn detect_active_version(bin_link: &str, versions_dir: &str) -> String {
+    let bin_link_win = bin_link.replace('/', "\\");
+    let link_path = Path::new(&bin_link_win);
+
+    // Read the junction/symlink target
+    match fs::read_link(link_path) {
+        Ok(target) => {
+            // Junction target should be something like D:\servers\nginx\nginx-1.28.4
+            // We want just "nginx-1.28.4"
+            let target_str = target.to_string_lossy().to_string();
+            let versions_normalized = versions_dir.replace('/', "\\");
+
+            // If target starts with versions_dir, extract the remainder
+            let target_lower = target_str.to_lowercase();
+            let versions_lower = versions_normalized.to_lowercase();
+
+            if target_lower.starts_with(&versions_lower) {
+                let remainder = &target_str[versions_normalized.len()..];
+                let version = remainder.trim_start_matches('\\').trim_start_matches('/');
+                if !version.is_empty() {
+                    return version.to_string();
+                }
+            }
+
+            // Fallback: just use the last path component
+            if let Some(name) = target.file_name() {
+                return name.to_string_lossy().to_string();
+            }
+
+            String::new()
+        }
+        Err(_) => String::new(),
+    }
+}
+
+/// Recover vhost entries from existing .conf files on the filesystem.
+/// Parses domain name from filenames like "granary.test.conf".
+fn recover_vhosts_from_filesystem(base_path: &str) -> Vec<VhostEntry> {
+    let vhosts_dir = Path::new(&base_path.replace('/', "\\")).join("config").join("vhosts");
+    let mut vhosts = Vec::new();
+
+    if !vhosts_dir.exists() {
+        return vhosts;
+    }
+
+    let entries = match fs::read_dir(&vhosts_dir) {
+        Ok(e) => e,
+        Err(_) => return vhosts,
+    };
+
+    for entry in entries.flatten() {
+        let filename = entry.file_name().to_string_lossy().to_string();
+
+        let (domain, enabled) = if filename.ends_with(".conf") {
+            (filename.strip_suffix(".conf").unwrap().to_string(), true)
+        } else if filename.ends_with(".conf.disabled") {
+            (filename.strip_suffix(".conf.disabled").unwrap().to_string(), false)
+        } else {
+            continue;
+        };
+
+        // Try to parse root from the conf file content
+        let root = if let Ok(content) = fs::read_to_string(entry.path()) {
+            content.lines()
+                .find(|line| line.trim().starts_with("root "))
+                .map(|line| {
+                    line.trim()
+                        .strip_prefix("root ")
+                        .unwrap_or("")
+                        .trim_end_matches(';')
+                        .trim()
+                        .to_string()
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        // Check if SSL is configured
+        let ssl = if let Ok(content) = fs::read_to_string(entry.path()) {
+            content.contains("listen 443 ssl")
+        } else {
+            false
+        };
+
+        // Try to detect PHP version/port
+        let (php_version, php_port) = if let Ok(content) = fs::read_to_string(entry.path()) {
+            let version = content.lines()
+                .find(|line| line.contains("# PHP-CGI:"))
+                .map(|line| {
+                    line.trim()
+                        .strip_prefix("# PHP-CGI: ")
+                        .unwrap_or("")
+                        .split(" on port ")
+                        .next()
+                        .unwrap_or("")
+                        .to_string()
+                });
+            let port = content.lines()
+                .find(|line| line.contains("fastcgi_pass"))
+                .and_then(|line| {
+                    line.trim()
+                        .strip_prefix("fastcgi_pass 127.0.0.1:")
+                        .map(|s| s.trim_end_matches(';').trim().parse::<u16>().ok())
+                })
+                .flatten();
+            (version, port)
+        } else {
+            (None, None)
+        };
+
+        vhosts.push(VhostEntry {
+            domain,
+            root,
+            php_version,
+            php_port,
+            ssl,
+            enabled,
+        });
+    }
+
+    vhosts
+}
+
 /// Simple timestamp string for backup filenames
 fn chrono_timestamp() -> String {
     use std::time::SystemTime;
@@ -313,7 +463,8 @@ port=3306
     Ok(())
 }
 
-/// Scan a versions directory and return available version folder names
+/// Scan a versions directory and return available version folder names.
+/// Skips symlinks/junctions to avoid counting bin links as versions.
 pub fn scan_versions(versions_dir: &str) -> Result<Vec<String>, String> {
     let path = Path::new(versions_dir);
     if !path.exists() {
@@ -326,8 +477,26 @@ pub fn scan_versions(versions_dir: &str) -> Result<Vec<String>, String> {
 
     for entry in entries {
         let entry = entry.map_err(|e| format!("Failed to read entry: {}", e))?;
-        if entry.path().is_dir() {
+        let entry_path = entry.path();
+
+        // Use symlink_metadata to detect junctions/symlinks without following them.
+        // On Windows, junctions have file_type().is_symlink() == true via symlink_metadata.
+        let meta = match fs::symlink_metadata(&entry_path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+
+        // Skip symlinks and junctions — only count real directories as versions
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+
+        if meta.is_dir() {
             if let Some(name) = entry.file_name().to_str() {
+                // Also skip temp extraction directories
+                if name.starts_with("_extract_temp_") {
+                    continue;
+                }
                 versions.push(name.to_string());
             }
         }

@@ -27,21 +27,29 @@ pub fn initialize(version: &str, password: &str) -> Result<String, String> {
             .map_err(|e| format!("Failed to create data directory: {}", e))?;
     }
 
-    // Find mysql_install_db executable
-    let install_exe = find_install_db(&version_bin)?;
+    // Check if data directory already has MariaDB data (ibdata1 = system tablespace)
+    let already_has_data = data_path.join("ibdata1").exists();
 
-    // Run mysql_install_db
-    let output = Command::new(&install_exe)
-        .arg(format!("--datadir={}", data_dir))
-        .arg(format!("--password={}", password))
-        .output()
-        .map_err(|e| format!("Failed to run mysql_install_db: {}", e))?;
+    if already_has_data {
+        // Data directory exists from a previous session — skip mysql_install_db,
+        // just re-register credentials so the service can start.
+        log::info!("MariaDB {} data directory already exists, re-registering credentials", version);
+    } else {
+        // Fresh init: run mysql_install_db
+        let install_exe = find_install_db(&version_bin)?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let msg = if stderr.is_empty() { stdout } else { stderr };
-        return Err(format!("mysql_install_db failed: {}", msg));
+        let output = Command::new(&install_exe)
+            .arg(format!("--datadir={}", data_dir))
+            .arg(format!("--password={}", password))
+            .output()
+            .map_err(|e| format!("Failed to run mysql_install_db: {}", e))?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let msg = if stderr.is_empty() { stdout } else { stderr };
+            return Err(format!("mysql_install_db failed: {}", msg));
+        }
     }
 
     // Encrypt and store password for this version

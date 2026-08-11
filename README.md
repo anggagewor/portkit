@@ -51,9 +51,11 @@ Manage multiple versions of PHP, Nginx, MariaDB, and Node.js from a single dashb
 - **Backup/Restore** — Backup your entire config + vhosts to a zip file; restore anytime
 - **Dark/Light mode** — Toggle between themes
 - **Portable workspace** — Choose any folder as your workspace; Portkit scaffolds the directory structure for you
-- **Encrypted credentials** — Sensitive data stored with AES-256-GCM encryption using machine-derived keys
+- **Existing folder support** — Select an existing workspace folder; Portkit auto-detects active versions from junctions, recovers vhosts from config files, and preserves credentials
+- **Encrypted credentials** — Sensitive data stored with AES-256-GCM encryption using machine-derived keys with fingerprint validation
 - **Config caching** — In-memory config with RwLock; no disk I/O on every command
 - **Structured error handling** — Machine-readable error codes from backend for reliable frontend error handling
+- **Auto-unblock scripts** — Downloaded `.ps1`/`.cmd`/`.bat` files are automatically unblocked (removes Zone.Identifier) so Node.js/npm/npx work without execution policy errors
 
 ## Tech Stack
 
@@ -81,6 +83,27 @@ npm run tauri dev
 
 # Build for production
 npm run tauri build
+```
+
+### Testing
+
+```bash
+cd src-tauri
+
+# Run all tests (84 tests)
+cargo test
+
+# Run specific test suite
+cargo test --test test_config       # 16 tests — config, existing folder, scan_versions
+cargo test --test test_crypto       # 8 tests — encrypt/decrypt, corruption handling
+cargo test --test test_junction     # 7 tests — junction create/replace/forward slashes
+cargo test --test test_path_env     # 8 tests — User PATH add/remove/case-insensitive
+cargo test --test test_permissions  # 12 tests — execution policy, unblock, env vars
+cargo test --test test_path_resolution # 15 tests — exe path normalization, fallback
+cargo test --test test_services     # 8 tests — port allocation, bounds
+cargo test --test test_vhost        # 19 tests — hosts file matching, regex, include
+cargo test --test test_phpext       # 5 tests — CRLF/LF line ending preservation
+cargo test --test test_downloader   # 5 tests — temp file uniqueness, unblock scripts
 ```
 
 ### First Run
@@ -153,7 +176,11 @@ Includes:
 - MariaDB data directories are isolated per version — switching won't corrupt your data
 - Each version maintains its own root password
 - Credentials are encrypted with AES-256-GCM using a machine-derived key
+- Machine fingerprint is stored on first encryption — clear error message if COMPUTERNAME/USERNAME changes (instead of silent decryption failure)
+- Config path comparison is case-insensitive — `D:\Servers` and `d:\servers` won't cause credential wipe on re-setup
+- SQL import streams file directly to stdin — handles multi-GB dumps without OOM
 - Backup/restore lets you snapshot and recover your full config at any time
+- Version scan filters out junctions and temp directories — only real version folders shown
 
 ## Architecture
 
@@ -170,18 +197,30 @@ src-tauri/src/          ← Rust backend
 ├── autostart.rs        ← Windows startup registry management
 ├── commands.rs         ← Tauri command handlers
 ├── config.rs           ← Config read/write, scaffold, ConfigCache (RwLock)
-├── crypto.rs           ← AES-256-GCM encrypt/decrypt
-├── db.rs               ← Database queries, import/export
-├── downloader.rs       ← HTTP download with progress events
+├── crypto.rs           ← AES-256-GCM encrypt/decrypt with machine fingerprint
+├── db.rs               ← Database queries, import/export (streaming)
+├── downloader.rs       ← HTTP download with progress events + auto-unblock scripts
 ├── error.rs            ← Structured AppError enum with error codes
-├── junction.rs         ← Windows junction management
+├── junction.rs         ← Windows junction management (auto-create parent dirs)
 ├── logs.rs             ← Log file tailing (efficient reverse-read)
 ├── mariadb.rs          ← MariaDB init + password management (per-version)
 ├── path.rs             ← User PATH management (add/remove, broadcast env change)
-├── phpext.rs           ← PHP extension toggle (php.ini parser)
-├── services.rs         ← Process lifecycle (start/stop/shutdown)
+├── phpext.rs           ← PHP extension toggle (preserves CRLF/LF line endings)
+├── services.rs         ← Process lifecycle (start/stop/shutdown, TOCTOU-safe port allocation)
 ├── ssl.rs              ← Local CA generation + domain cert signing (rcgen)
-└── vhost.rs            ← Nginx vhost config generation, hosts file, reload
+└── vhost.rs            ← Nginx vhost config generation, hosts file (regex-safe), reload
+
+src-tauri/tests/        ← Integration tests (84 tests)
+├── test_config.rs      ← scan_versions, from_base_path, existing folder scenarios
+├── test_crypto.rs      ← encrypt/decrypt roundtrip, corruption, unicode
+├── test_downloader.rs  ← temp file uniqueness, unblock scripts
+├── test_junction.rs    ← junction create/replace, forward slash handling
+├── test_path_env.rs    ← User PATH add/remove/case-insensitive
+├── test_path_resolution.rs ← exe path normalization, fallback to target path
+├── test_permissions.rs ← execution policy, env vars, junction perms
+├── test_phpext.rs      ← CRLF/LF line ending preservation
+├── test_services.rs    ← port allocation bounds and exhaustion
+└── test_vhost.rs       ← hosts file matching, regex escaping, include detection
 
 packages/               ← Shared libraries
 ├── ui/                 ← @purdia/ui components
@@ -191,10 +230,12 @@ packages/               ← Shared libraries
 ## Security
 
 - **SQL Injection Prevention** — All database/table names validated with strict identifier rules before use in queries
-- **Encrypted Credentials** — AES-256-GCM with machine-specific key derivation (COMPUTERNAME + USERNAME + salt)
+- **Encrypted Credentials** — AES-256-GCM with machine-specific key derivation (COMPUTERNAME + USERNAME + salt); machine fingerprint stored on first encryption with clear error messages on mismatch (e.g., renamed PC, Run as Administrator)
 - **Content Security Policy** — Restrictive CSP enabled in production (script-src 'self', whitelisted connect-src)
 - **UAC Elevation** — Privileged operations (CA install, hosts file) use `Start-Process -Verb RunAs` for least-privilege
 - **No admin required** — App runs as normal user; elevation only requested when needed via Windows UAC prompt
+- **Hosts file safety** — Regex-escaped domain matching prevents accidental removal of unrelated entries; word boundaries prevent substring collisions
+- **Thread safety** — Mutex-guarded PHP port allocation with consistent lock ordering eliminates TOCTOU races
 
 ## License
 

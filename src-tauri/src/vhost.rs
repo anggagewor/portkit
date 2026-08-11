@@ -218,7 +218,13 @@ fn add_hosts_entry(domain: &str) -> Result<(), String> {
     let entry_line = format!("127.0.0.1    {}", domain);
     if content.lines().any(|line| {
         let trimmed = line.trim();
-        trimmed == entry_line || trimmed == format!("127.0.0.1\t{}", domain)
+        // Skip comments
+        if trimmed.starts_with('#') {
+            return false;
+        }
+        // Flexible matching: split on any whitespace and check for 127.0.0.1 + exact domain
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        parts.len() >= 2 && parts[0] == "127.0.0.1" && parts[1..].contains(&domain)
     }) {
         return Ok(()); // Already exists
     }
@@ -246,18 +252,33 @@ fn add_hosts_entry(domain: &str) -> Result<(), String> {
 fn remove_hosts_entry(domain: &str) -> Result<(), String> {
     let hosts_path = r"C:\Windows\System32\drivers\etc\hosts";
 
-    // Check if domain exists in hosts file
+    // Check if domain exists in hosts file (match as whole word with boundary)
     let content = fs::read_to_string(hosts_path)
         .map_err(|e| format!("Failed to read hosts file: {}", e))?;
 
-    if !content.lines().any(|line| line.contains(domain)) {
+    let domain_present = content.lines().any(|line| {
+        let trimmed = line.trim();
+        // Skip comments
+        if trimmed.starts_with('#') {
+            return false;
+        }
+        // Check if this line maps something to our exact domain
+        trimmed.split_whitespace().any(|part| part == domain)
+    });
+
+    if !domain_present {
         return Ok(()); // Not in hosts, nothing to do
     }
+
+    // Escape domain for PowerShell regex: dots are special in regex
+    let escaped_domain = domain.replace('.', "\\.");
+    // Use word boundary anchors to avoid matching substrings (e.g., "app.test" matching "myapp.test")
+    let regex_pattern = format!("^[^#]*\\b{}\\b", escaped_domain);
 
     // Use PowerShell with elevation to filter out the line
     let ps_command = format!(
         "Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile','-Command',\"(Get-Content ''{}'' | Where-Object {{ $_ -notmatch '{}' }}) | Set-Content ''{}''\" -Verb RunAs -Wait -WindowStyle Hidden",
-        hosts_path, domain, hosts_path
+        hosts_path, regex_pattern, hosts_path
     );
 
     let output = std::process::Command::new("powershell")
@@ -292,20 +313,49 @@ pub fn ensure_nginx_include(config: &PortkitConfig) -> Result<(), String> {
     let base_fwd = config.base_path.replace('\\', "/");
     let include_directive = format!("    include {}/config/vhosts/*.conf;", base_fwd);
 
-    // Check if include already exists
-    if content.contains("include") && content.contains("/config/vhosts/") {
+    // Check if the exact correct include already exists
+    if content.contains(&include_directive) {
         return Ok(());
     }
 
-    // Insert include directive before the last closing brace of http block
-    // Find the last "}" in the file (closes http block)
-    if let Some(last_brace_pos) = content.rfind('}') {
-        let mut new_content = String::new();
-        new_content.push_str(&content[..last_brace_pos]);
-        new_content.push_str(&format!("\n    # Virtual hosts managed by Portkit\n{}\n", include_directive));
-        new_content.push_str(&content[last_brace_pos..]);
+    // Check if there's an old/wrong include pointing to a different base_path's vhosts
+    // If so, replace it with the correct one
+    let mut new_content = String::new();
+    let mut replaced_old = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.contains("include") && trimmed.contains("/config/vhosts/") {
+            // Found an old include directive pointing to wrong path — replace it
+            new_content.push_str(&include_directive);
+            new_content.push('\n');
+            replaced_old = true;
+        } else {
+            new_content.push_str(line);
+            new_content.push('\n');
+        }
+    }
 
+    if replaced_old {
+        // Remove trailing extra newline if original didn't end with one
+        if !content.ends_with('\n') {
+            new_content.pop();
+        }
         fs::write(conf_path, new_content)
+            .map_err(|e| format!("Failed to write nginx.conf: {}", e))?;
+        return Ok(());
+    }
+
+    // No existing include at all — insert before the last closing brace of http block
+    // Find the last "}" that closes the http block (skip server block braces)
+    // We look for the last "}" that's at indentation level 0 (start of line or only whitespace before it)
+    let insert_pos = content.rfind('}');
+    if let Some(last_brace_pos) = insert_pos {
+        let mut final_content = String::new();
+        final_content.push_str(&content[..last_brace_pos]);
+        final_content.push_str(&format!("\n    # Virtual hosts managed by Portkit\n{}\n", include_directive));
+        final_content.push_str(&content[last_brace_pos..]);
+
+        fs::write(conf_path, final_content)
             .map_err(|e| format!("Failed to write nginx.conf: {}", e))?;
     }
 

@@ -34,3 +34,6 @@ base64 = "0.22"
 rand = "0.8"
 rcgen = { version = "0.13", features = ["pem"] }
 time = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

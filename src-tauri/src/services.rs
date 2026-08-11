@@ -3,11 +3,14 @@ use std::sync::Mutex;
 use std::collections::HashMap;
 use std::path::Path;
 use serde::Serialize;
+use std::os::windows::process::CommandExt;
 
 use crate::config::PortkitConfig;
 use crate::error::{AppError, ErrorCode};
 
 const PHP_FPM_BASE_PORT: u16 = 9000;
+/// Windows flag to prevent spawned processes from opening a console window
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// Read the nginx PID file and return the master PID.
 /// Nginx writes its master PID to {prefix}/logs/nginx.pid
@@ -84,10 +87,32 @@ impl ServiceManager {
         }
 
         let bin_link = service.bin_link.replace('/', "\\");
-        let exe_path = Path::new(&bin_link).join(&service.executable);
-        if !exe_path.exists() {
-            return Err(String::from(AppError::new(ErrorCode::ExecutableNotFound, format!("Executable not found: {}", exe_path.display()))));
-        }
+        let executable = service.executable.replace('/', "\\");
+
+        // Resolve the executable path. Try junction first, fall back to direct version path.
+        let exe_path = Path::new(&bin_link).join(&executable);
+        let resolved_exe = if exe_path.exists() {
+            exe_path.clone()
+        } else if !service.active_version.is_empty() {
+            // Junction missing or broken — repair it
+            let versions_dir = &service.versions_dir;
+            crate::junction::switch_version(&service.bin_link, versions_dir, &service.active_version)
+                .map_err(|e| String::from(AppError::new(ErrorCode::ExecutableNotFound,
+                    format!("Junction repair failed: {}", e))))?;
+
+            // Use the direct target path (junction may not be traversable immediately by this process)
+            let target_dir = format!("{}\\{}", service.versions_dir.replace('/', "\\"), service.active_version);
+            let target_exe = Path::new(&target_dir).join(&executable);
+            if !target_exe.exists() {
+                return Err(String::from(AppError::new(ErrorCode::ExecutableNotFound,
+                    format!("Executable '{}' not found in version '{}'. Expected at: {}",
+                        executable, service.active_version, target_exe.display()))));
+            }
+            target_exe
+        } else {
+            return Err(String::from(AppError::new(ErrorCode::ExecutableNotFound,
+                format!("Executable not found: {}. Select a version first.", exe_path.display()))));
+        };
 
         // Single lock scope: check + spawn + insert to prevent race conditions
         let mut procs = self.processes.lock().map_err(|e| e.to_string())?;
@@ -96,7 +121,8 @@ impl ServiceManager {
             return Err(String::from(AppError::service_already_running(&service.name)));
         }
 
-        let mut cmd = Command::new(&exe_path);
+        let mut cmd = Command::new(&resolved_exe);
+        cmd.creation_flags(CREATE_NO_WINDOW);
 
         match service_id {
             "mariadb" => {
@@ -337,31 +363,51 @@ impl ServiceManager {
 
     /// Start a PHP-CGI instance for a specific version
     pub fn start_php_fpm(&self, version: &str, php_versions_dir: &str, port_min: u16, port_max: u16) -> Result<PhpInstance, String> {
-        // Check if already running
-        {
-            let instances = self.php_instances.lock().map_err(|e| e.to_string())?;
-            if let Some((_, port)) = instances.get(version) {
-                return Err(String::from(AppError::new(ErrorCode::PhpAlreadyRunning, format!("PHP {} is already running on port {}", version, port))));
-            }
-        }
-
-        // Find the php-cgi.exe for this version
+        // Find the php-cgi.exe for this version (no lock needed for filesystem check)
         let version_dir = Path::new(php_versions_dir).join(version);
         let exe_path = version_dir.join("php-cgi.exe");
         if !exe_path.exists() {
             return Err(String::from(AppError::new(ErrorCode::PhpCgiNotFound, format!("php-cgi.exe not found in {}", version_dir.display()))));
         }
 
-        // Assign a port from configurable range
-        let port = self.next_php_port(port_min, port_max)?;
+        // Hold both locks for the entire check-allocate-spawn-insert sequence to prevent TOCTOU races.
+        // Lock ordering: php_next_port first, then php_instances (consistent with next_php_port).
+        let mut next_port = self.php_next_port.lock().map_err(|e| e.to_string())?;
+        let mut instances = self.php_instances.lock().map_err(|e| e.to_string())?;
+
+        // Check if already running (under lock)
+        if let Some((_, port)) = instances.get(version) {
+            return Err(String::from(AppError::new(ErrorCode::PhpAlreadyRunning, format!("PHP {} is already running on port {}", version, port))));
+        }
+
+        // Allocate port (inline next_php_port logic to avoid re-locking)
+        if *next_port < port_min {
+            *next_port = port_min;
+        }
+        let used_ports: Vec<u16> = instances.values().map(|(_, p)| *p).collect();
+        let mut port = *next_port;
+        loop {
+            if port > port_max {
+                return Err(String::from(AppError::new(
+                    ErrorCode::PhpNoPortsAvailable,
+                    format!("No available ports for PHP-CGI ({}-{} exhausted)", port_min, port_max),
+                )));
+            }
+            if !used_ports.contains(&port) {
+                *next_port = port + 1;
+                break;
+            }
+            port += 1;
+        }
+
         let bind = format!("127.0.0.1:{}", port);
 
         let child = Command::new(&exe_path)
             .args(["-b", &bind])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to start PHP-CGI {}: {}", version, e))?;
 
-        let mut instances = self.php_instances.lock().map_err(|e| e.to_string())?;
         instances.insert(version.to_string(), (child, port));
 
         Ok(PhpInstance {
@@ -423,34 +469,5 @@ impl ServiceManager {
                 }
             }
         }).collect()
-    }
-
-    /// Get next available port for PHP-CGI within configured range
-    fn next_php_port(&self, port_min: u16, port_max: u16) -> Result<u16, String> {
-        let mut next = self.php_next_port.lock().map_err(|e| e.to_string())?;
-        let instances = self.php_instances.lock().map_err(|e| e.to_string())?;
-
-        // Reset next to port_min if it's below the configured range
-        if *next < port_min {
-            *next = port_min;
-        }
-
-        // Find a port not in use
-        let used_ports: Vec<u16> = instances.values().map(|(_, p)| *p).collect();
-        let mut port = *next;
-
-        loop {
-            if !used_ports.contains(&port) {
-                *next = port + 1;
-                return Ok(port);
-            }
-            port += 1;
-            if port > port_max {
-                return Err(String::from(AppError::new(
-                    ErrorCode::PhpNoPortsAvailable,
-                    format!("No available ports for PHP-CGI ({}-{} exhausted)", port_min, port_max),
-                )));
-            }
-        }
     }
 }

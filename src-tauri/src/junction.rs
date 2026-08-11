@@ -10,19 +10,41 @@ fn to_win_path(path: &str) -> String {
 fn remove_junction(link_path: &str) -> Result<(), String> {
     let win_path = to_win_path(link_path);
     let path = Path::new(&win_path);
-    if !path.exists() {
-        return Ok(());
-    }
 
-    // Use cmd /c rmdir to remove junction without deleting target contents
-    let output = Command::new("cmd")
-        .args(["/c", "rmdir", &win_path])
-        .output()
-        .map_err(|e| format!("Failed to remove junction: {}", e))?;
+    // Use symlink_metadata instead of exists() — exists() returns false for broken junctions,
+    // but the directory entry is still there and blocks mklink.
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            if meta.is_dir() || meta.file_type().is_symlink() {
+                // It's a junction or directory — use rmdir to remove without deleting target contents
+                let output = Command::new("cmd")
+                    .args(["/c", "rmdir", &win_path])
+                    .output()
+                    .map_err(|e| format!("Failed to remove junction: {}", e))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to remove junction '{}': {}", win_path, stderr));
+                if !output.status.success() {
+                    // rmdir failed (maybe it's a real directory with contents, not a junction)
+                    // Try rmdir /S /Q as fallback for non-junction directories (e.g., leftover bin folder)
+                    let output2 = Command::new("cmd")
+                        .args(["/c", "rmdir", "/S", "/Q", &win_path])
+                        .output()
+                        .map_err(|e| format!("Failed to remove directory: {}", e))?;
+
+                    if !output2.status.success() {
+                        let stderr = String::from_utf8_lossy(&output2.stderr);
+                        return Err(format!("Failed to remove '{}': {}", win_path, stderr));
+                    }
+                }
+            }
+            // If it's a file (unlikely), remove it
+            else if meta.is_file() {
+                std::fs::remove_file(&path)
+                    .map_err(|e| format!("Failed to remove file at junction path '{}': {}", win_path, e))?;
+            }
+        }
+        Err(_) => {
+            // Path truly doesn't exist, nothing to remove
+        }
     }
 
     Ok(())
@@ -36,6 +58,14 @@ fn create_junction(link_path: &str, target_path: &str) -> Result<(), String> {
     // Verify target exists
     if !Path::new(&win_target).exists() {
         return Err(format!("Target directory does not exist: {}", win_target));
+    }
+
+    // Ensure parent directory of link exists
+    if let Some(parent) = Path::new(&win_link).parent() {
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create parent directory for junction: {}", e))?;
+        }
     }
 
     let output = Command::new("cmd")
