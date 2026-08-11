@@ -1,5 +1,8 @@
 use std::io;
 use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use serde::Serialize;
 
 use crate::config::PortkitConfig;
@@ -73,6 +76,8 @@ pub fn execute_query(sql: &str, database: Option<&str>) -> Result<QueryResult, S
 
     let mut cmd = Command::new(&cli);
     cmd.args(["-u", "root", &format!("-p{}", password), "--batch", "--raw", "-e", sql]);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
 
     if let Some(db) = database {
         cmd.args(["-D", db]);
@@ -200,6 +205,7 @@ pub fn export_database(database: &str, output_path: &str) -> Result<String, Stri
             output_path,
             database,
         ])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to run dump: {}", e))?;
 
@@ -241,6 +247,7 @@ pub fn import_database(database: &str, sql_path: &str) -> Result<String, String>
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
+        .creation_flags(0x08000000)
         .spawn()
         .map_err(|e| format!("Failed to start import: {}", e))?;
 

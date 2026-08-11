@@ -5,6 +5,7 @@ pub mod crypto;
 mod db;
 mod downloader;
 mod error;
+pub mod job;
 pub mod junction;
 mod logs;
 mod mariadb;
@@ -23,9 +24,15 @@ use tauri::{Manager, RunEvent};
 pub fn run() {
     let config_cache = ConfigCache::new().expect("Failed to load initial config");
 
+    // Create a Windows Job Object — all child processes will be assigned to it.
+    // When Portkit exits (even via crash/force-kill), Windows automatically kills all children.
+    let job_object = job::JobObject::new()
+        .expect("Failed to create Job Object for process lifecycle management");
+
     let app = tauri::Builder::default()
         .manage(ServiceManager::new())
         .manage(config_cache)
+        .manage(job_object)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {

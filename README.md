@@ -23,6 +23,7 @@ Manage multiple versions of PHP, Nginx, MariaDB, and Node.js from a single dashb
 - **Configurable PHP port range** — Set custom port range for PHP-CGI instances in settings
 - **Auto-refresh dashboard** — Service status polls every 5 seconds; detects crashes without manual refresh
 - **Graceful shutdown** — All running services are stopped cleanly when the app closes
+- **Crash-proof process lifecycle** — Windows Job Objects ensure all child processes are automatically killed by the OS kernel if Portkit crashes, is force-closed, or terminated via Task Manager. Zero orphan processes, zero port locks on restart.
 - **Auto-start on boot** — Optionally start Portkit with Windows via registry Run key
 
 ### Virtual Hosts & SSL
@@ -90,16 +91,17 @@ npm run tauri build
 ```bash
 cd src-tauri
 
-# Run all tests (84 tests)
+# Run all tests (96 tests)
 cargo test
 
 # Run specific test suite
 cargo test --test test_config       # 16 tests — config, existing folder, scan_versions
 cargo test --test test_crypto       # 8 tests — encrypt/decrypt, corruption handling
 cargo test --test test_junction     # 7 tests — junction create/replace/forward slashes
+cargo test --test test_job_object   # 5 tests — Job Object auto-kill on crash
 cargo test --test test_path_env     # 8 tests — User PATH add/remove/case-insensitive
-cargo test --test test_permissions  # 12 tests — execution policy, unblock, env vars
-cargo test --test test_path_resolution # 15 tests — exe path normalization, fallback
+cargo test --test test_permissions  # 15 tests — execution policy, CREATE_NO_WINDOW, unblock
+cargo test --test test_path_resolution # 19 tests — exe path normalization, nginx prefix, fallback
 cargo test --test test_services     # 8 tests — port allocation, bounds
 cargo test --test test_vhost        # 19 tests — hosts file matching, regex, include
 cargo test --test test_phpext       # 5 tests — CRLF/LF line ending preservation
@@ -201,6 +203,7 @@ src-tauri/src/          ← Rust backend
 ├── db.rs               ← Database queries, import/export (streaming)
 ├── downloader.rs       ← HTTP download with progress events + auto-unblock scripts
 ├── error.rs            ← Structured AppError enum with error codes
+├── job.rs              ← Windows Job Object (auto-kill children on crash)
 ├── junction.rs         ← Windows junction management (auto-create parent dirs)
 ├── logs.rs             ← Log file tailing (efficient reverse-read)
 ├── mariadb.rs          ← MariaDB init + password management (per-version)
@@ -210,14 +213,15 @@ src-tauri/src/          ← Rust backend
 ├── ssl.rs              ← Local CA generation + domain cert signing (rcgen)
 └── vhost.rs            ← Nginx vhost config generation, hosts file (regex-safe), reload
 
-src-tauri/tests/        ← Integration tests (84 tests)
+src-tauri/tests/        ← Integration tests (96 tests)
 ├── test_config.rs      ← scan_versions, from_base_path, existing folder scenarios
 ├── test_crypto.rs      ← encrypt/decrypt roundtrip, corruption, unicode
 ├── test_downloader.rs  ← temp file uniqueness, unblock scripts
+├── test_job_object.rs  ← Job Object creation, assignment, auto-kill on drop
 ├── test_junction.rs    ← junction create/replace, forward slash handling
 ├── test_path_env.rs    ← User PATH add/remove/case-insensitive
-├── test_path_resolution.rs ← exe path normalization, fallback to target path
-├── test_permissions.rs ← execution policy, env vars, junction perms
+├── test_path_resolution.rs ← exe path normalization, nginx prefix, fallback to target path
+├── test_permissions.rs ← execution policy, CREATE_NO_WINDOW, env vars, junction perms
 ├── test_phpext.rs      ← CRLF/LF line ending preservation
 ├── test_services.rs    ← port allocation bounds and exhaustion
 └── test_vhost.rs       ← hosts file matching, regex escaping, include detection
@@ -231,9 +235,11 @@ packages/               ← Shared libraries
 
 - **SQL Injection Prevention** — All database/table names validated with strict identifier rules before use in queries
 - **Encrypted Credentials** — AES-256-GCM with machine-specific key derivation (COMPUTERNAME + USERNAME + salt); machine fingerprint stored on first encryption with clear error messages on mismatch (e.g., renamed PC, Run as Administrator)
+- **Process Isolation** — Windows Job Objects with `KILL_ON_JOB_CLOSE` guarantee all child processes die with Portkit, even on crash or force-kill. No orphan processes possible at the kernel level.
 - **Content Security Policy** — Restrictive CSP enabled in production (script-src 'self', whitelisted connect-src)
 - **UAC Elevation** — Privileged operations (CA install, hosts file) use `Start-Process -Verb RunAs` for least-privilege
 - **No admin required** — App runs as normal user; elevation only requested when needed via Windows UAC prompt
+- **Hidden subprocess windows** — All spawned processes use `CREATE_NO_WINDOW` flag; no terminal windows flash during operation
 - **Hosts file safety** — Regex-escaped domain matching prevents accidental removal of unrelated entries; word boundaries prevent substring collisions
 - **Thread safety** — Mutex-guarded PHP port allocation with consistent lock ordering eliminates TOCTOU races
 

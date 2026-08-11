@@ -1,6 +1,9 @@
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 /// Normalize path to Windows backslashes for cmd.exe compatibility
 fn to_win_path(path: &str) -> String {
     path.replace('/', "\\")
@@ -19,6 +22,7 @@ fn remove_junction(link_path: &str) -> Result<(), String> {
                 // It's a junction or directory — use rmdir to remove without deleting target contents
                 let output = Command::new("cmd")
                     .args(["/c", "rmdir", &win_path])
+                    .creation_flags(0x08000000)
                     .output()
                     .map_err(|e| format!("Failed to remove junction: {}", e))?;
 
@@ -27,6 +31,7 @@ fn remove_junction(link_path: &str) -> Result<(), String> {
                     // Try rmdir /S /Q as fallback for non-junction directories (e.g., leftover bin folder)
                     let output2 = Command::new("cmd")
                         .args(["/c", "rmdir", "/S", "/Q", &win_path])
+                        .creation_flags(0x08000000)
                         .output()
                         .map_err(|e| format!("Failed to remove directory: {}", e))?;
 
@@ -70,6 +75,7 @@ fn create_junction(link_path: &str, target_path: &str) -> Result<(), String> {
 
     let output = Command::new("cmd")
         .args(["/c", "mklink", "/J", &win_link, &win_target])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to create junction: {}", e))?;
 

@@ -7,6 +7,7 @@ use std::os::windows::process::CommandExt;
 
 use crate::config::PortkitConfig;
 use crate::error::{AppError, ErrorCode};
+use crate::job::JobObject;
 
 const PHP_FPM_BASE_PORT: u16 = 9000;
 /// Windows flag to prevent spawned processes from opening a console window
@@ -27,6 +28,7 @@ fn read_nginx_pid(bin_link: &str) -> Option<u32> {
 fn kill_process_tree(pid: u32) {
     let _ = Command::new("taskkill")
         .args(["/F", "/T", "/PID", &pid.to_string()])
+        .creation_flags(CREATE_NO_WINDOW)
         .output();
 }
 
@@ -69,7 +71,7 @@ impl ServiceManager {
         }
     }
 
-    pub fn start_service(&self, service_id: &str, config: &PortkitConfig) -> Result<String, String> {
+    pub fn start_service(&self, service_id: &str, config: &PortkitConfig, job: &JobObject) -> Result<String, String> {
         let service = config.services.get(service_id)
             .ok_or_else(|| String::from(AppError::service_not_found(service_id)))?;
 
@@ -133,13 +135,20 @@ impl ServiceManager {
                 cmd.arg(datadir);
             }
             "nginx" => {
-                cmd.args(["-p", &bin_link]);
+                // Use resolved exe's parent as prefix so nginx finds conf/nginx.conf
+                let prefix = resolved_exe.parent()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_else(|| bin_link.clone());
+                cmd.args(["-p", &prefix]);
             }
             _ => {}
         }
 
         let child = cmd.spawn()
             .map_err(|e| format!("Failed to start {}: {}", service.name, e))?;
+
+        // Assign to Job Object — ensures auto-kill on Portkit crash
+        let _ = job.assign_process(&child);
 
         let pid = child.id();
         procs.insert(service_id.to_string(), child);
@@ -160,6 +169,7 @@ impl ServiceManager {
             // Graceful stop with -p so nginx can find its PID file
             let stop_result = Command::new(&exe_path)
                 .args(["-p", &bin_link, "-s", "stop"])
+                .creation_flags(CREATE_NO_WINDOW)
                 .output();
 
             let graceful_ok = match stop_result {
@@ -187,6 +197,7 @@ impl ServiceManager {
                 // Check if PID is still alive
                 let check = Command::new("tasklist")
                     .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                    .creation_flags(CREATE_NO_WINDOW)
                     .output();
                 if let Ok(output) = check {
                     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -247,6 +258,7 @@ impl ServiceManager {
                             let exe_path = std::path::Path::new(&bin_link).join(&svc.executable);
                             if let Ok(output) = Command::new(&exe_path)
                                 .args(["-p", &bin_link, "-s", "stop"])
+                                .creation_flags(CREATE_NO_WINDOW)
                                 .output()
                             {
                                 graceful_ok = output.status.success();
@@ -272,6 +284,7 @@ impl ServiceManager {
                 if let Some(pid) = read_nginx_pid(&bin_link) {
                     let check = Command::new("tasklist")
                         .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                        .creation_flags(CREATE_NO_WINDOW)
                         .output();
                     if let Ok(output) = check {
                         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -306,6 +319,7 @@ impl ServiceManager {
                     // Verify the PID is actually nginx
                     let check = Command::new("tasklist")
                         .args(["/FI", &format!("PID eq {}", pid), "/NH"])
+                        .creation_flags(CREATE_NO_WINDOW)
                         .output();
                     if let Ok(output) = check {
                         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -330,6 +344,7 @@ impl ServiceManager {
                     // Check if any php-cgi.exe is running that we don't track
                     if let Ok(output) = Command::new("tasklist")
                         .args(["/FI", "IMAGENAME eq php-cgi.exe", "/NH"])
+                        .creation_flags(CREATE_NO_WINDOW)
                         .output()
                     {
                         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -337,6 +352,7 @@ impl ServiceManager {
                             // Get PIDs of all php-cgi processes
                             if let Ok(output) = Command::new("tasklist")
                                 .args(["/FI", "IMAGENAME eq php-cgi.exe", "/FO", "CSV", "/NH"])
+                                .creation_flags(CREATE_NO_WINDOW)
                                 .output()
                             {
                                 let stdout = String::from_utf8_lossy(&output.stdout);
@@ -362,7 +378,7 @@ impl ServiceManager {
     // ─── PHP FPM Management ───────────────────────────────────────────
 
     /// Start a PHP-CGI instance for a specific version
-    pub fn start_php_fpm(&self, version: &str, php_versions_dir: &str, port_min: u16, port_max: u16) -> Result<PhpInstance, String> {
+    pub fn start_php_fpm(&self, version: &str, php_versions_dir: &str, port_min: u16, port_max: u16, job: &JobObject) -> Result<PhpInstance, String> {
         // Find the php-cgi.exe for this version (no lock needed for filesystem check)
         let version_dir = Path::new(php_versions_dir).join(version);
         let exe_path = version_dir.join("php-cgi.exe");
@@ -407,6 +423,9 @@ impl ServiceManager {
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to start PHP-CGI {}: {}", version, e))?;
+
+        // Assign to Job Object — ensures auto-kill on Portkit crash
+        let _ = job.assign_process(&child);
 
         instances.insert(version.to_string(), (child, port));
 

@@ -1,6 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, IsCa, KeyPair,
     KeyUsagePurpose, SanType,
@@ -195,6 +198,7 @@ pub fn install_ca_to_trust_store(config: &PortkitConfig) -> Result<String, Strin
 
     let output = std::process::Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_command])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to launch elevated process: {}", e))?;
 
@@ -226,6 +230,7 @@ pub fn is_ca_installed(config: &PortkitConfig) -> Result<bool, String> {
     // Use certutil to verify
     let output = std::process::Command::new("certutil")
         .args(["-verifystore", "Root", "Portkit Local CA"])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to run certutil: {}", e))?;
 

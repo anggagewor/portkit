@@ -1,9 +1,13 @@
 use serde::Serialize;
 use tauri::State;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use crate::config::{self, ConfigCache, DownloadEntry, PortkitConfig};
 use crate::downloader;
 use crate::junction;
+use crate::job::JobObject;
 use crate::services::{PhpInstance, ServiceManager};
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,9 +142,10 @@ pub fn start_service(
     service_id: String,
     manager: State<'_, ServiceManager>,
     cache: State<'_, ConfigCache>,
+    job: State<'_, JobObject>,
 ) -> Result<String, String> {
     let config = cache.read()?;
-    manager.start_service(&service_id, &config)
+    manager.start_service(&service_id, &config, &job)
 }
 
 /// Stop a service
@@ -239,12 +244,13 @@ pub fn start_php_fpm(
     version: String,
     manager: State<'_, ServiceManager>,
     cache: State<'_, ConfigCache>,
+    job: State<'_, JobObject>,
 ) -> Result<PhpInstance, String> {
     let config = cache.read()?;
     let php_service = config.services.get("php")
         .ok_or("PHP service not configured")?;
     let versions_dir = php_service.versions_dir.replace('/', "\\");
-    manager.start_php_fpm(&version, &versions_dir, config.settings.php_port_min, config.settings.php_port_max)
+    manager.start_php_fpm(&version, &versions_dir, config.settings.php_port_min, config.settings.php_port_max, &job)
 }
 
 /// Stop PHP-CGI for a specific version
@@ -587,6 +593,7 @@ pub fn backup_config(output_path: String, cache: State<'_, ConfigCache>) -> Resu
 
     let output = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps_command])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Backup failed: {}", e))?;
 
@@ -617,6 +624,7 @@ pub fn restore_config(zip_path: String, cache: State<'_, ConfigCache>) -> Result
 
     let output = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps_command])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Restore failed: {}", e))?;
 
@@ -684,6 +692,9 @@ pub fn remove_download_entry(
 /// scripts under RemoteSigned execution policy. Called during setup_workspace to fix
 /// versions that were downloaded/extracted before this unblock logic was added.
 fn unblock_existing_versions(config: &PortkitConfig) {
+    #[cfg(windows)]
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
     for service in config.services.values() {
         let versions_dir = service.versions_dir.replace('/', "\\");
         let path = std::path::Path::new(&versions_dir);
@@ -692,33 +703,37 @@ fn unblock_existing_versions(config: &PortkitConfig) {
         }
 
         // Unblock all script files recursively in the versions directory
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy", "Bypass",
-                "-Command",
-                &format!(
-                    "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
-                    versions_dir
-                ),
-            ])
-            .output();
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile", "-WindowStyle", "Hidden",
+            "-ExecutionPolicy", "Bypass",
+            "-Command",
+            &format!(
+                "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
+                versions_dir
+            ),
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.output();
     }
 
     // Also unblock scripts in the bin directory (junctions point here)
     let bin_path = config.bin_path.replace('/', "\\");
     let bin_dir = std::path::Path::new(&bin_path);
     if bin_dir.exists() {
-        let _ = std::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-ExecutionPolicy", "Bypass",
-                "-Command",
-                &format!(
-                    "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
-                    bin_path
-                ),
-            ])
-            .output();
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile", "-WindowStyle", "Hidden",
+            "-ExecutionPolicy", "Bypass",
+            "-Command",
+            &format!(
+                "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
+                bin_path
+            ),
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.output();
     }
 }

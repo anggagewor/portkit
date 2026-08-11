@@ -231,3 +231,67 @@ fn test_start_service_no_active_version_returns_junction_path() {
     assert!(path_str.contains("bin\\nginx\\nginx.exe"));
     assert!(!resolved.exists()); // won't exist, triggering error in real code
 }
+
+
+// ─── Nginx prefix path tests ───────────────────────────────────────
+
+/// Simulates the nginx -p prefix resolution logic from start_service.
+/// The prefix MUST be the parent directory of the resolved exe,
+/// so nginx can find conf/nginx.conf relative to it.
+fn resolve_nginx_prefix(resolved_exe: &Path) -> String {
+    resolved_exe.parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+#[test]
+fn test_nginx_prefix_from_junction_path() {
+    // Happy path: exe resolved through junction
+    let exe = Path::new(r"D:\servers\bin\nginx\nginx.exe");
+    let prefix = resolve_nginx_prefix(exe);
+    assert_eq!(prefix, r"D:\servers\bin\nginx");
+}
+
+#[test]
+fn test_nginx_prefix_from_target_path() {
+    // Fallback path: exe resolved directly from version folder
+    let exe = Path::new(r"D:\servers\nginx\nginx-1.30.4\nginx.exe");
+    let prefix = resolve_nginx_prefix(exe);
+    assert_eq!(prefix, r"D:\servers\nginx\nginx-1.30.4");
+}
+
+#[test]
+fn test_nginx_prefix_matches_exe_parent() {
+    // The prefix must ALWAYS be the parent of the exe, regardless of which path was used
+    let cases = vec![
+        (r"D:\servers\bin\nginx\nginx.exe", r"D:\servers\bin\nginx"),
+        (r"D:\servers\nginx\nginx-1.30.4\nginx.exe", r"D:\servers\nginx\nginx-1.30.4"),
+        (r"C:\custom\path\nginx.exe", r"C:\custom\path"),
+    ];
+
+    for (exe_path, expected_prefix) in cases {
+        let exe = Path::new(exe_path);
+        let prefix = resolve_nginx_prefix(exe);
+        assert_eq!(prefix, expected_prefix,
+            "Prefix for '{}' should be '{}'", exe_path, expected_prefix);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn test_nginx_prefix_has_conf_directory() {
+    // When using target path directly, the conf/ dir must exist there
+    let tmp = tempfile::tempdir().unwrap();
+    let version_dir = tmp.path().join("nginx-1.30.4");
+    std::fs::create_dir_all(version_dir.join("conf")).unwrap();
+    std::fs::write(version_dir.join("conf").join("nginx.conf"), "# empty").unwrap();
+    std::fs::write(version_dir.join("nginx.exe"), "fake").unwrap();
+
+    let exe = version_dir.join("nginx.exe");
+    let prefix = resolve_nginx_prefix(&exe);
+
+    // Verify conf/nginx.conf exists relative to prefix
+    let conf_path = Path::new(&prefix).join("conf").join("nginx.conf");
+    assert!(conf_path.exists(),
+        "nginx.conf must be accessible at {}", conf_path.display());
+}

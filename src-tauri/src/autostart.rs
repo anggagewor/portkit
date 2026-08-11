@@ -1,5 +1,8 @@
 use std::process::Command;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 /// Add Portkit to Windows startup (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
 pub fn enable_autostart(exe_path: &str) -> Result<(), String> {
     let ps_command = format!(
@@ -9,6 +12,7 @@ pub fn enable_autostart(exe_path: &str) -> Result<(), String> {
 
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps_command])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
 
@@ -26,6 +30,7 @@ pub fn disable_autostart() -> Result<(), String> {
 
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps_command])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
 
@@ -44,6 +49,7 @@ pub fn is_autostart_enabled() -> Result<bool, String> {
 
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps_command])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
 

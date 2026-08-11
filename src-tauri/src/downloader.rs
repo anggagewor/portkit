@@ -5,6 +5,9 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadProgress {
     pub service_id: String,
@@ -193,6 +196,7 @@ fn extract_zip(zip_path: &str, target_dir: &str, version_name: &str) -> Result<(
                 zip_path, extract_temp_str
             ),
         ])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to extract zip: {}", e))?;
 
@@ -231,18 +235,23 @@ fn extract_zip(zip_path: &str, target_dir: &str, version_name: &str) -> Result<(
 /// in the extracted directory. This prevents PowerShell execution policy blocks on
 /// scripts that were downloaded from the internet.
 fn unblock_scripts(dir: &Path) {
+    #[cfg(windows)]
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
     let dir_str = dir.to_string_lossy().to_string();
 
     // Use PowerShell to recursively unblock all script/executable files
-    let _ = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy", "Bypass",
-            "-Command",
-            &format!(
-                "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe | Unblock-File -ErrorAction SilentlyContinue",
-                dir_str
-            ),
-        ])
-        .output();
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args([
+        "-NoProfile", "-WindowStyle", "Hidden",
+        "-ExecutionPolicy", "Bypass",
+        "-Command",
+        &format!(
+            "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe | Unblock-File -ErrorAction SilentlyContinue",
+            dir_str
+        ),
+    ]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let _ = cmd.output();
 }

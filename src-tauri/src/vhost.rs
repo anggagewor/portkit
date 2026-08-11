@@ -1,8 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use crate::config::{PortkitConfig, VhostEntry};
 use crate::ssl;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// Get the vhosts config directory: {base_path}/config/vhosts
 fn vhosts_dir(config: &PortkitConfig) -> PathBuf {
@@ -178,6 +184,7 @@ pub fn reload_nginx(config: &PortkitConfig) -> Result<String, String> {
 
     let output = std::process::Command::new(&exe_path)
         .args(["-p", &bin_link, "-s", "reload"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Failed to reload nginx: {}", e))?;
 
@@ -237,6 +244,7 @@ fn add_hosts_entry(domain: &str) -> Result<(), String> {
 
     let output = std::process::Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_command])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Failed to update hosts file: {}", e))?;
 
@@ -283,6 +291,7 @@ fn remove_hosts_entry(domain: &str) -> Result<(), String> {
 
     let output = std::process::Command::new("powershell")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_command])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("Failed to update hosts file: {}", e))?;
 

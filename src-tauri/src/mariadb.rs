@@ -1,6 +1,9 @@
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 use crate::config::PortkitConfig;
 use crate::crypto;
 
@@ -41,6 +44,7 @@ pub fn initialize(version: &str, password: &str) -> Result<String, String> {
         let output = Command::new(&install_exe)
             .arg(format!("--datadir={}", data_dir))
             .arg(format!("--password={}", password))
+            .creation_flags(0x08000000)
             .output()
             .map_err(|e| format!("Failed to run mysql_install_db: {}", e))?;
 

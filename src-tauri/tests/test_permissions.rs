@@ -225,4 +225,69 @@ mod permission_tests {
         assert!(!exec_output.status.success(),
             "Blocked script should FAIL under AllSigned policy (proving unblock is needed)");
     }
+
+    // ─── CREATE_NO_WINDOW tests ───────────────────────────────────
+
+    #[test]
+    fn test_powershell_create_no_window_flag() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", "Write-Output 'hidden'"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .expect("Should execute with CREATE_NO_WINDOW");
+
+        assert!(output.status.success(), "Command with CREATE_NO_WINDOW should succeed");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.trim(), "hidden");
+    }
+
+    #[test]
+    fn test_unblock_with_no_window() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let script = tmp.path().join("test_nowindow.ps1");
+        fs::write(&script, "# test").unwrap();
+
+        let output = Command::new("powershell")
+            .args([
+                "-NoProfile", "-WindowStyle", "Hidden",
+                "-ExecutionPolicy", "Bypass",
+                "-Command",
+                &format!(
+                    "Get-ChildItem -Path '{}' -Include *.ps1 | Unblock-File -ErrorAction SilentlyContinue",
+                    tmp.path().to_string_lossy()
+                ),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .expect("Unblock with CREATE_NO_WINDOW should work");
+
+        assert!(output.status.success(),
+            "Unblock-File with hidden window should succeed. stderr: {}",
+            String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn test_multiple_hidden_powershell_no_terminal_leak() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+        let results: Vec<bool> = (0..5).map(|i| {
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command",
+                    &format!("Write-Output 'batch_{}'", i)])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .expect("Batch PowerShell should work");
+            output.status.success()
+        }).collect();
+
+        assert!(results.iter().all(|r| *r),
+            "All 5 hidden PowerShell processes should succeed without terminal windows");
+    }
 }

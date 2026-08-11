@@ -1,5 +1,8 @@
 use std::process::Command;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
 /// Get the bin path that should be added to PATH for a given service.
 /// Some services need a subdirectory (e.g. mariadb needs bin\mariadb\bin for CLI tools).
 pub fn get_path_entry(bin_link: &str, service_id: &str) -> String {
@@ -71,6 +74,7 @@ fn get_user_path() -> Result<String, String> {
             "-Command",
             "[Environment]::GetEnvironmentVariable('Path', 'User')",
         ])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to read PATH: {}", e))?;
 
@@ -92,6 +96,7 @@ fn set_user_path(new_path: &str) -> Result<(), String> {
 
     let output = Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps_command])
+        .creation_flags(0x08000000)
         .output()
         .map_err(|e| format!("Failed to set PATH: {}", e))?;
 
@@ -112,5 +117,6 @@ fn broadcast_env_change() {
             "-Command",
             "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Env { [DllImport(\"user32.dll\", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult); }'; $HWND_BROADCAST = [IntPtr]0xffff; $WM_SETTINGCHANGE = 0x1a; $result = [UIntPtr]::Zero; [Env]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null",
         ])
+        .creation_flags(0x08000000)
         .output();
 }
