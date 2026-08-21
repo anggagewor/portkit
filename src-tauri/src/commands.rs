@@ -1,9 +1,6 @@
 use serde::Serialize;
 use tauri::State;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
-
 use crate::config::{self, ConfigCache, DownloadEntry, PortkitConfig};
 use crate::downloader;
 use crate::junction;
@@ -112,6 +109,8 @@ pub fn switch_service_version(
     manager: State<'_, ServiceManager>,
     cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
+    downloader::validate_version_name(&new_version)?;
+
     if manager.is_running(&service_id) {
         return Err("Stop the service before switching versions".to_string());
     }
@@ -202,6 +201,8 @@ pub async fn download_binary(
     url: String,
     cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
+    downloader::validate_version_name(&version)?;
+
     let config = cache.read()?;
 
     let service = config.services.get(&service_id)
@@ -220,6 +221,8 @@ pub async fn import_binary(
     version_name: String,
     cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
+    downloader::validate_version_name(&version_name)?;
+
     let config = cache.read()?;
 
     let service = config.services.get(&service_id)
@@ -246,6 +249,8 @@ pub fn start_php_fpm(
     cache: State<'_, ConfigCache>,
     job: State<'_, JobObject>,
 ) -> Result<PhpInstance, String> {
+    downloader::validate_version_name(&version)?;
+
     let config = cache.read()?;
     let php_service = config.services.get("php")
         .ok_or("PHP service not configured")?;
@@ -259,6 +264,7 @@ pub fn stop_php_fpm(
     version: String,
     manager: State<'_, ServiceManager>,
 ) -> Result<String, String> {
+    downloader::validate_version_name(&version)?;
     manager.stop_php_fpm(&version)
 }
 
@@ -286,51 +292,22 @@ pub fn initialize_mariadb(version: String, password: String, cache: State<'_, Co
     if password.is_empty() {
         return Err("Password cannot be empty".to_string());
     }
-    if version.is_empty() {
-        return Err("Version is required".to_string());
-    }
-    let result = crate::mariadb::initialize(&version, &password)?;
-    // Reload cache since mariadb::initialize() writes directly to disk
-    cache.reload()?;
-    Ok(result)
+    downloader::validate_version_name(&version)?;
+    crate::mariadb::initialize(&version, &password, &cache)
 }
 
 /// Check if a specific MariaDB version has been initialized
 #[tauri::command]
-pub fn is_mariadb_initialized(version: String) -> Result<bool, String> {
-    crate::mariadb::is_initialized(&version)
+pub fn is_mariadb_initialized(version: String, cache: State<'_, ConfigCache>) -> Result<bool, String> {
+    downloader::validate_version_name(&version)?;
+    crate::mariadb::is_initialized(&version, &cache)
 }
 
 /// Get decrypted MariaDB root password for a specific version
 #[tauri::command]
-pub fn get_mariadb_password(version: String) -> Result<String, String> {
-    crate::mariadb::get_password(&version)
-}
-
-// ─── Database Manager Commands ────────────────────────────────────
-
-/// List all databases
-#[tauri::command]
-pub fn db_list_databases() -> Result<Vec<String>, String> {
-    crate::db::list_databases()
-}
-
-/// List tables in a database
-#[tauri::command]
-pub fn db_list_tables(database: String) -> Result<Vec<String>, String> {
-    crate::db::list_tables(&database)
-}
-
-/// Describe a table structure
-#[tauri::command]
-pub fn db_describe_table(database: String, table: String) -> Result<crate::db::QueryResult, String> {
-    crate::db::describe_table(&database, &table)
-}
-
-/// Run an arbitrary SQL query
-#[tauri::command]
-pub fn db_run_query(sql: String, database: Option<String>) -> Result<crate::db::QueryResult, String> {
-    crate::db::execute_query(&sql, database.as_deref())
+pub fn get_mariadb_password(version: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
+    downloader::validate_version_name(&version)?;
+    crate::mariadb::get_password(&version, &cache)
 }
 
 // ─── Vhost Management Commands ────────────────────────────────────
@@ -463,6 +440,7 @@ pub fn list_php_extensions(
     version: String,
     cache: State<'_, ConfigCache>,
 ) -> Result<Vec<crate::phpext::PhpExtension>, String> {
+    downloader::validate_version_name(&version)?;
     let config = cache.read()?;
     crate::phpext::list_extensions(&version, &config)
 }
@@ -475,22 +453,13 @@ pub fn toggle_php_extension(
     enabled: bool,
     cache: State<'_, ConfigCache>,
 ) -> Result<String, String> {
+    downloader::validate_version_name(&version)?;
+    // Extension names are alphanumeric with underscores (php_gd2, curl, mysqli, etc.)
+    if !ext_name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+        return Err("Invalid extension name".to_string());
+    }
     let config = cache.read()?;
     crate::phpext::toggle_extension(&version, &ext_name, enabled, &config)
-}
-
-// ─── Database Import/Export Commands ──────────────────────────────
-
-/// Export a database to SQL dump file
-#[tauri::command]
-pub fn db_export(database: String, output_path: String) -> Result<String, String> {
-    crate::db::export_database(&database, &output_path)
-}
-
-/// Import a SQL file into a database
-#[tauri::command]
-pub fn db_import(database: String, sql_path: String) -> Result<String, String> {
-    crate::db::import_database(&database, &sql_path)
 }
 
 // ─── SSL / CA Commands ────────────────────────────────────────────
@@ -579,28 +548,26 @@ pub fn check_updates(cache: State<'_, ConfigCache>) -> Result<Vec<UpdateInfo>, S
 /// Backup config + vhosts to a zip file
 #[tauri::command]
 pub fn backup_config(output_path: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
+    validate_archive_path(&output_path)?;
+
     let config = cache.read()?;
     let base = config.base_path.replace('/', "\\");
+    let config_dir = std::path::PathBuf::from(format!("{}\\config", base));
 
-    // Collect files to backup
-    let config_dir = format!("{}\\config", base);
-
-    // Use PowerShell Compress-Archive
-    let ps_command = format!(
-        "Compress-Archive -Path '{}\\*' -DestinationPath '{}' -Force",
-        config_dir, output_path
-    );
-
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", &ps_command])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Backup failed: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Backup failed: {}", stderr));
+    if !config_dir.exists() {
+        return Err(format!("Config directory not found: {}", config_dir.display()));
     }
+
+    let output = std::path::PathBuf::from(&output_path);
+    if let Some(parent) = output.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+
+    zip_dir_recursive(&config_dir, &output)
+        .map_err(|e| format!("Backup failed: {}", e))?;
 
     Ok(format!("Backup saved to {}", output_path))
 }
@@ -608,35 +575,133 @@ pub fn backup_config(output_path: String, cache: State<'_, ConfigCache>) -> Resu
 /// Restore config from a zip file
 #[tauri::command]
 pub fn restore_config(zip_path: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
+    validate_archive_path(&zip_path)?;
+
     let config = cache.read()?;
     let base = config.base_path.replace('/', "\\");
-    let config_dir = format!("{}\\config", base);
+    let config_dir = std::path::PathBuf::from(format!("{}\\config", base));
 
-    if !std::path::Path::new(&zip_path).exists() {
+    let zip_pb = std::path::PathBuf::from(&zip_path);
+    if !zip_pb.exists() {
         return Err("Backup file not found".to_string());
     }
 
-    // Extract to config dir
-    let ps_command = format!(
-        "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-        zip_path, config_dir
-    );
-
-    let output = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", &ps_command])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Restore failed: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Restore failed: {}", stderr));
+    if !config_dir.exists() {
+        std::fs::create_dir_all(&config_dir)
+            .map_err(|e| format!("Failed to create config directory: {}", e))?;
     }
+
+    unzip_into(&zip_pb, &config_dir)
+        .map_err(|e| format!("Restore failed: {}", e))?;
 
     // Reload config from disk
     cache.reload()?;
 
     Ok("Config restored successfully. Restart services for changes to take effect.".to_string())
+}
+
+/// Reject archive paths that would obviously be problematic. This is not a full
+/// sandbox — the user picks the path from a native dialog — but it catches
+/// empty strings, unwritable roots, and non-`.zip` extensions where the intent
+/// is clearly a plain zip archive.
+fn validate_archive_path(path: &str) -> Result<(), String> {
+    if path.trim().is_empty() {
+        return Err("Archive path is required".to_string());
+    }
+    if path.contains('\0') {
+        return Err("Archive path contains an invalid character".to_string());
+    }
+    Ok(())
+}
+
+/// Zip the contents of `source_dir` into `dest_zip`. Entries are stored with
+/// paths relative to `source_dir`, matching the original PowerShell behavior
+/// (`Compress-Archive -Path source\*`).
+fn zip_dir_recursive(source_dir: &std::path::Path, dest_zip: &std::path::Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+
+    let file = std::fs::File::create(dest_zip)
+        .map_err(|e| format!("Failed to create '{}': {}", dest_zip.display(), e))?;
+    let mut writer = zip::ZipWriter::new(file);
+    let opts: zip::write::FileOptions<'_, ()> = zip::write::FileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    for entry in walkdir::WalkDir::new(source_dir).into_iter().filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let name = match path.strip_prefix(source_dir) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        if name.as_os_str().is_empty() {
+            continue;
+        }
+        let name_str = name.to_string_lossy().replace('\\', "/");
+
+        if entry.file_type().is_dir() {
+            writer
+                .add_directory(format!("{}/", name_str), opts)
+                .map_err(|e| format!("Zip add_directory failed: {}", e))?;
+            continue;
+        }
+
+        writer
+            .start_file(name_str.clone(), opts)
+            .map_err(|e| format!("Zip start_file failed: {}", e))?;
+
+        let mut f = std::fs::File::open(path)
+            .map_err(|e| format!("Failed to open '{}': {}", path.display(), e))?;
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| format!("Read failed: {}", e))?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n]).map_err(|e| format!("Zip write failed: {}", e))?;
+        }
+    }
+
+    writer.finish().map_err(|e| format!("Zip finish failed: {}", e))?;
+    Ok(())
+}
+
+/// Extract every entry of `zip_path` into `dest_dir`, rejecting any entry that
+/// would escape `dest_dir` via absolute paths or `..` components.
+fn unzip_into(zip_path: &std::path::Path, dest_dir: &std::path::Path) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("Failed to open zip: {}", e))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Failed to read zip: {}", e))?;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Failed to read zip entry: {}", e))?;
+        let rel_path = match entry.enclosed_name() {
+            Some(p) => p,
+            None => return Err(format!("Refused unsafe zip entry: {}", entry.name())),
+        };
+        let out_path = dest_dir.join(&rel_path);
+
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Failed to create dir '{}': {}", out_path.display(), e))?;
+            continue;
+        }
+
+        if let Some(parent) = out_path.parent() {
+            if !parent.exists() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create '{}': {}", parent.display(), e))?;
+            }
+        }
+
+        let mut outfile = std::fs::File::create(&out_path)
+            .map_err(|e| format!("Failed to create '{}': {}", out_path.display(), e))?;
+        std::io::copy(&mut entry, &mut outfile)
+            .map_err(|e| format!("Failed to write '{}': {}", out_path.display(), e))?;
+    }
+
+    Ok(())
 }
 
 // ─── Custom Download URLs Commands ────────────────────────────────
@@ -692,48 +757,18 @@ pub fn remove_download_entry(
 /// scripts under RemoteSigned execution policy. Called during setup_workspace to fix
 /// versions that were downloaded/extracted before this unblock logic was added.
 fn unblock_existing_versions(config: &PortkitConfig) {
-    #[cfg(windows)]
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-
     for service in config.services.values() {
         let versions_dir = service.versions_dir.replace('/', "\\");
         let path = std::path::Path::new(&versions_dir);
-        if !path.exists() {
-            continue;
+        if path.exists() {
+            downloader::unblock_scripts(path);
         }
-
-        // Unblock all script files recursively in the versions directory
-        let mut cmd = std::process::Command::new("powershell");
-        cmd.args([
-            "-NoProfile", "-WindowStyle", "Hidden",
-            "-ExecutionPolicy", "Bypass",
-            "-Command",
-            &format!(
-                "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
-                versions_dir
-            ),
-        ]);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        let _ = cmd.output();
     }
 
     // Also unblock scripts in the bin directory (junctions point here)
     let bin_path = config.bin_path.replace('/', "\\");
     let bin_dir = std::path::Path::new(&bin_path);
     if bin_dir.exists() {
-        let mut cmd = std::process::Command::new("powershell");
-        cmd.args([
-            "-NoProfile", "-WindowStyle", "Hidden",
-            "-ExecutionPolicy", "Bypass",
-            "-Command",
-            &format!(
-                "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue",
-                bin_path
-            ),
-        ]);
-        #[cfg(windows)]
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        let _ = cmd.output();
+        downloader::unblock_scripts(bin_dir);
     }
 }

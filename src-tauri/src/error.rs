@@ -39,12 +39,6 @@ pub enum ErrorCode {
     ExtractionFailed,
     ImportFailed,
 
-    // Database errors
-    DbConnectionFailed,
-    DbQueryFailed,
-    DbInvalidIdentifier,
-    DbCliNotFound,
-
     // PHP errors
     PhpAlreadyRunning,
     PhpNotRunning,
@@ -82,10 +76,6 @@ impl AppError {
 
     pub fn mariadb_not_initialized() -> Self {
         Self::new(ErrorCode::MariadbNotInitialized, "MariaDB has not been initialized. Please set a root password first.")
-    }
-
-    pub fn invalid_identifier(name: &str) -> Self {
-        Self::new(ErrorCode::DbInvalidIdentifier, format!("Invalid identifier '{}': only alphanumeric, underscore, hyphen, and dot are allowed", name))
     }
 }
 

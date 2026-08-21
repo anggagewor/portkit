@@ -1,7 +1,23 @@
-use std::process::Command;
+//! User PATH management via direct registry access.
+//!
+//! Writes to `HKEY_CURRENT_USER\Environment` and broadcasts `WM_SETTINGCHANGE`
+//! so Explorer and newly spawned shells pick up the change immediately. No
+//! PowerShell subprocess is spawned, so PATH updates are fast and can't fail
+//! because of execution policy or a missing shell.
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use std::ffi::c_void;
+
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+use winreg::{RegKey, RegValue};
+
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+};
+
+/// Registry types for environment string values.
+/// `winreg::enums::REG_SZ` = 1, `REG_EXPAND_SZ` = 2.
+const REG_SZ: u32 = 1;
+const REG_EXPAND_SZ: u32 = 2;
 
 /// Get the bin path that should be added to PATH for a given service.
 /// Some services need a subdirectory (e.g. mariadb needs bin\mariadb\bin for CLI tools).
@@ -22,9 +38,8 @@ pub fn is_in_user_path(path_entry: &str) -> Result<bool, String> {
 }
 
 /// Add a path entry to the User PATH environment variable (persistent).
-/// Uses PowerShell to modify the registry directly (User-level, no admin needed).
+/// Writes directly to `HKCU\Environment\Path` — no admin required.
 pub fn add_to_user_path(path_entry: &str) -> Result<String, String> {
-    // Check if already present
     if is_in_user_path(path_entry)? {
         return Ok(format!("{} is already in PATH", path_entry));
     }
@@ -37,8 +52,6 @@ pub fn add_to_user_path(path_entry: &str) -> Result<String, String> {
     };
 
     set_user_path(&new_path)?;
-
-    // Broadcast WM_SETTINGCHANGE so running shells pick up the change
     broadcast_env_change();
 
     Ok(format!("Added {} to PATH", path_entry))
@@ -60,63 +73,95 @@ pub fn remove_from_user_path(path_entry: &str) -> Result<String, String> {
         .join(";");
 
     set_user_path(&new_path)?;
-
     broadcast_env_change();
 
     Ok(format!("Removed {} from PATH", path_entry))
 }
 
-/// Read the current User PATH from the registry.
+/// Read the current User PATH from HKCU\Environment. Returns an empty string
+/// if the key or value doesn't exist yet (fresh user profile).
 fn get_user_path() -> Result<String, String> {
-    let output = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "[Environment]::GetEnvironmentVariable('Path', 'User')",
-        ])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Failed to read PATH: {}", e))?;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let env = match hkcu.open_subkey_with_flags("Environment", KEY_READ) {
+        Ok(k) => k,
+        Err(_) => return Ok(String::new()),
+    };
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to read PATH: {}", stderr));
+    // Path may be stored as REG_SZ or REG_EXPAND_SZ. We want the raw string
+    // without variable expansion, so we read the underlying value bytes.
+    match env.get_raw_value("Path") {
+        Ok(raw) => Ok(reg_value_to_string(&raw)),
+        Err(_) => Ok(String::new()),
     }
-
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(path)
 }
 
-/// Write a new value to the User PATH registry key.
+/// Write a new value to HKCU\Environment\Path. Preserves the existing REG type
+/// (REG_EXPAND_SZ vs REG_SZ) so `%SystemRoot%` and friends stay expandable.
 fn set_user_path(new_path: &str) -> Result<(), String> {
-    let ps_command = format!(
-        "[Environment]::SetEnvironmentVariable('Path', '{}', 'User')",
-        new_path.replace('\'', "''")
-    );
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let env = hkcu
+        .open_subkey_with_flags("Environment", KEY_SET_VALUE | KEY_READ)
+        .map_err(|e| format!("Failed to open HKCU\\Environment: {}", e))?;
 
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &ps_command])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Failed to set PATH: {}", e))?;
+    let existing_type = env
+        .get_raw_value("Path")
+        .map(|v| v.vtype as u32)
+        .unwrap_or(REG_EXPAND_SZ);
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to update PATH: {}", stderr));
-    }
+    let vtype = if existing_type == REG_SZ {
+        winreg::enums::RegType::REG_SZ
+    } else {
+        winreg::enums::RegType::REG_EXPAND_SZ
+    };
 
-    Ok(())
+    // Build a wide (UTF-16 LE) string with a null terminator, matching the
+    // format Windows uses natively for REG_SZ / REG_EXPAND_SZ values.
+    let mut wide: Vec<u16> = new_path.encode_utf16().collect();
+    wide.push(0);
+    let bytes: Vec<u8> = wide
+        .iter()
+        .flat_map(|c| c.to_le_bytes())
+        .collect();
+
+    let raw = RegValue { bytes, vtype };
+
+    env.set_raw_value("Path", &raw)
+        .map_err(|e| format!("Failed to write HKCU\\Environment\\Path: {}", e))
 }
 
-/// Broadcast WM_SETTINGCHANGE to notify running applications that environment has changed.
-/// This makes Explorer and new terminal windows pick up the PATH change immediately.
+/// Decode a `RegValue` holding UTF-16 LE bytes (REG_SZ / REG_EXPAND_SZ) back
+/// into a Rust `String`, stripping any trailing null terminator.
+fn reg_value_to_string(raw: &RegValue) -> String {
+    if raw.bytes.is_empty() {
+        return String::new();
+    }
+    let wide: Vec<u16> = raw
+        .bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    String::from_utf16_lossy(&wide[..end])
+}
+
+/// Broadcast WM_SETTINGCHANGE to notify running applications that the
+/// environment has changed. Explorer and new terminal windows will re-read
+/// HKCU\Environment on receipt.
 fn broadcast_env_change() {
-    let _ = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class Env { [DllImport(\"user32.dll\", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult); }'; $HWND_BROADCAST = [IntPtr]0xffff; $WM_SETTINGCHANGE = 0x1a; $result = [UIntPtr]::Zero; [Env]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result) | Out-Null",
-        ])
-        .creation_flags(0x08000000)
-        .output();
+    // The lparam for env-change broadcasts is the literal string "Environment"
+    // encoded as UTF-16 with a null terminator.
+    let param: Vec<u16> = "Environment\0".encode_utf16().collect();
+    let mut result: usize = 0;
+
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            param.as_ptr() as *const c_void as isize,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &mut result,
+        );
+    }
 }

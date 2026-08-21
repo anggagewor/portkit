@@ -44,10 +44,3 @@ export interface VhostEntry {
   ssl: boolean
   enabled: boolean
 }
-
-export interface QueryResult {
-  columns: string[]
-  rows: string[][]
-  affected_rows: string | null
-  error: string | null
-}

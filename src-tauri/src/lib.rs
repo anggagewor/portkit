@@ -2,8 +2,7 @@ mod autostart;
 mod commands;
 pub mod config;
 pub mod crypto;
-mod db;
-mod downloader;
+pub mod downloader;
 mod error;
 pub mod job;
 pub mod junction;
@@ -46,7 +45,8 @@ pub fn run() {
 
             // Clean up orphaned processes from previous sessions
             let manager = app.state::<ServiceManager>();
-            manager.cleanup_orphans();
+            let cache = app.state::<ConfigCache>();
+            manager.cleanup_orphans(&cache);
 
             Ok(())
         })
@@ -67,10 +67,6 @@ pub fn run() {
             commands::initialize_mariadb,
             commands::is_mariadb_initialized,
             commands::get_mariadb_password,
-            commands::db_list_databases,
-            commands::db_list_tables,
-            commands::db_describe_table,
-            commands::db_run_query,
             commands::list_vhosts,
             commands::create_vhost,
             commands::delete_vhost,
@@ -82,8 +78,6 @@ pub fn run() {
             commands::read_log,
             commands::list_php_extensions,
             commands::toggle_php_extension,
-            commands::db_export,
-            commands::db_import,
             commands::check_updates,
             commands::backup_config,
             commands::restore_config,
@@ -97,7 +91,8 @@ pub fn run() {
         if let RunEvent::Exit = event {
             // Gracefully stop all running services on app exit
             let manager = app_handle.state::<ServiceManager>();
-            manager.shutdown_all();
+            let cache = app_handle.state::<ConfigCache>();
+            manager.shutdown_all(&cache);
         }
     });
 }

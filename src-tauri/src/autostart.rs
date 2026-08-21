@@ -1,63 +1,57 @@
-use std::process::Command;
+//! Windows startup registry management.
+//!
+//! Writes directly to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` via
+//! `winreg` so we don't have to shell out to PowerShell (which is slow, requires
+//! a permissive execution policy, and would flash a console window without
+//! extra flags).
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
+use winreg::RegKey;
 
-/// Add Portkit to Windows startup (HKCU\Software\Microsoft\Windows\CurrentVersion\Run)
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+const VALUE_NAME: &str = "Portkit";
+
+/// Add Portkit to Windows startup.
 pub fn enable_autostart(exe_path: &str) -> Result<(), String> {
-    let ps_command = format!(
-        "New-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'Portkit' -Value '\"{}\"' -PropertyType String -Force",
-        exe_path
-    );
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey(RUN_KEY)
+        .map_err(|e| format!("Failed to open Run key: {}", e))?;
 
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps_command])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to enable autostart: {}", stderr.trim()));
-    }
-
-    Ok(())
+    // Quote the path in case it contains spaces so Windows launches it correctly.
+    let quoted = format!("\"{}\"", exe_path);
+    run_key
+        .set_value(VALUE_NAME, &quoted)
+        .map_err(|e| format!("Failed to enable autostart: {}", e))
 }
 
-/// Remove Portkit from Windows startup
+/// Remove Portkit from Windows startup.
 pub fn disable_autostart() -> Result<(), String> {
-    let ps_command = "Remove-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'Portkit' -ErrorAction SilentlyContinue";
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let run_key = match hkcu.open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE) {
+        Ok(k) => k,
+        Err(_) => return Ok(()), // Key doesn't exist, nothing to remove.
+    };
 
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_command])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to disable autostart: {}", stderr.trim()));
+    match run_key.delete_value(VALUE_NAME) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Failed to disable autostart: {}", e)),
     }
-
-    Ok(())
 }
 
-/// Check if autostart is enabled
+/// Check if autostart is enabled.
 #[allow(dead_code)]
 pub fn is_autostart_enabled() -> Result<bool, String> {
-    let ps_command = "(Get-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'Portkit' -ErrorAction SilentlyContinue) -ne $null";
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let run_key = match hkcu.open_subkey_with_flags(RUN_KEY, KEY_READ) {
+        Ok(k) => k,
+        Err(_) => return Ok(false),
+    };
 
-    let output = Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", ps_command])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Failed to run PowerShell: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Failed to check autostart status: {}", stderr.trim()));
+    match run_key.get_value::<String, _>(VALUE_NAME) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("Failed to check autostart status: {}", e)),
     }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    Ok(stdout.trim().eq_ignore_ascii_case("true"))
 }

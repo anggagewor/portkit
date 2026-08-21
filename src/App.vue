@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
-import { Sun, Moon, LayoutDashboard, Database, Globe, Settings, FileText } from '@lucide/vue'
+import { Sun, Moon, LayoutDashboard, Globe, Settings, FileText } from '@lucide/vue'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import { useRoute } from 'vue-router'
 import { useTheme } from './composables/useTheme'
@@ -14,7 +14,6 @@ onMounted(() => {
 
 const menuItems = [
   { name: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { name: 'database', label: 'Database Manager', icon: Database },
   { name: 'vhost', label: 'Vhost Management', icon: Globe },
   { name: 'settings', label: 'Settings', icon: Settings },
   { name: 'logs', label: 'Logs', icon: FileText },

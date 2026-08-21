@@ -9,11 +9,6 @@ const router = createRouter({
       component: () => import('./pages/DashboardPage.vue'),
     },
     {
-      path: '/database',
-      name: 'database',
-      component: () => import('./pages/DatabasePage.vue'),
-    },
-    {
       path: '/vhost',
       name: 'vhost',
       component: () => import('./pages/VhostPage.vue'),

@@ -5,8 +5,31 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
-#[cfg(windows)]
-use std::os::windows::process::CommandExt;
+/// Validate a version name to prevent path traversal and shell injection.
+/// Version names come from the frontend and end up joined into filesystem paths
+/// (versions_dir/<name>) and interpolated into PowerShell commands, so any
+/// path separator or shell metacharacter is a hard reject.
+pub fn validate_version_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Version name cannot be empty".to_string());
+    }
+    if name.len() > 128 {
+        return Err("Version name too long (max 128 characters)".to_string());
+    }
+    // Reject anything that could escape the target directory or break out of quoting.
+    // Whitelist: alphanumeric, dot, hyphen, underscore.
+    if !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_') {
+        return Err(format!(
+            "Invalid version name '{}': only letters, digits, '.', '-', '_' are allowed",
+            name
+        ));
+    }
+    // Extra guard against directory traversal even within the allowed charset.
+    if name == "." || name == ".." || name.starts_with('.') && name.len() <= 2 {
+        return Err(format!("Invalid version name '{}'", name));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DownloadProgress {
@@ -181,77 +204,126 @@ pub fn import_zip_file(zip_path: &str, target_dir: &str, version_name: &str) -> 
     Ok(format!("Imported '{}'", version_name))
 }
 
+/// Extract a zip archive using the `zip` crate. Runs entirely in-process:
+/// no PowerShell, no Expand-Archive, no console flash. Handles the common
+/// pattern where the archive contains a single top-level folder by flattening
+/// it into `target_dir/version_name`.
 fn extract_zip(zip_path: &str, target_dir: &str, version_name: &str) -> Result<(), String> {
     let target = Path::new(target_dir);
     let extract_temp = target.join(format!("_extract_temp_{}", version_name));
-    let extract_temp_str = extract_temp.to_string_lossy().to_string();
 
-    let output = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-ExecutionPolicy", "Bypass",
-            "-Command",
-            &format!(
-                "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                zip_path, extract_temp_str
-            ),
-        ])
-        .creation_flags(0x08000000)
-        .output()
-        .map_err(|e| format!("Failed to extract zip: {}", e))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    // Clean up any leftover temp dir from a previous failed extraction.
+    if extract_temp.exists() {
         let _ = fs::remove_dir_all(&extract_temp);
-        return Err(format!("Extraction failed: {}", stderr));
+    }
+    fs::create_dir_all(&extract_temp)
+        .map_err(|e| format!("Failed to create extract temp dir: {}", e))?;
+
+    // Extract with cleanup on failure so we never leave orphan temp folders.
+    if let Err(e) = extract_zip_impl(zip_path, &extract_temp) {
+        let _ = fs::remove_dir_all(&extract_temp);
+        return Err(e);
     }
 
-    // Check if zip has a single root folder or multiple files
+    let final_dest = target.join(version_name);
+
+    // If the archive had a single top-level directory, flatten it.
     let entries: Vec<_> = fs::read_dir(&extract_temp)
         .map_err(|e| format!("Failed to read extracted dir: {}", e))?
         .filter_map(|e| e.ok())
         .collect();
 
-    let final_dest = target.join(version_name);
-
-    if entries.len() == 1 && entries[0].path().is_dir() {
+    let move_result = if entries.len() == 1 && entries[0].path().is_dir() {
         let inner = entries[0].path();
-        fs::rename(&inner, &final_dest)
-            .map_err(|e| format!("Failed to rename extracted folder: {}", e))?;
+        let rename = fs::rename(&inner, &final_dest);
         let _ = fs::remove_dir_all(&extract_temp);
+        rename
     } else {
         fs::rename(&extract_temp, &final_dest)
-            .map_err(|e| format!("Failed to rename extracted folder: {}", e))?;
-    }
+    };
 
-    // Remove Zone.Identifier ADS (mark-of-the-web) from script files so PowerShell
-    // doesn't block them with "not digitally signed" errors under RemoteSigned policy.
+    move_result.map_err(|e| format!("Failed to move extracted folder: {}", e))?;
+
+    // Strip Zone.Identifier ADS from downloaded script/exe files.
     unblock_scripts(&final_dest);
 
     Ok(())
 }
 
-/// Remove Zone.Identifier alternate data streams from .ps1, .cmd, .bat, .exe files
-/// in the extracted directory. This prevents PowerShell execution policy blocks on
-/// scripts that were downloaded from the internet.
-fn unblock_scripts(dir: &Path) {
-    #[cfg(windows)]
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
+/// Actual extraction against an open zip file. Rejects any entry whose
+/// canonicalized path would escape the target directory (zip-slip).
+fn extract_zip_impl(zip_path: &str, dest: &Path) -> Result<(), String> {
+    let file = fs::File::open(zip_path)
+        .map_err(|e| format!("Failed to open zip file: {}", e))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Failed to read zip archive: {}", e))?;
 
-    let dir_str = dir.to_string_lossy().to_string();
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Failed to read zip entry {}: {}", i, e))?;
 
-    // Use PowerShell to recursively unblock all script/executable files
-    let mut cmd = std::process::Command::new("powershell");
-    cmd.args([
-        "-NoProfile", "-WindowStyle", "Hidden",
-        "-ExecutionPolicy", "Bypass",
-        "-Command",
-        &format!(
-            "Get-ChildItem -Path '{}' -Recurse -Include *.ps1,*.cmd,*.bat,*.exe | Unblock-File -ErrorAction SilentlyContinue",
-            dir_str
-        ),
-    ]);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let _ = cmd.output();
+        // Use enclosed_name() which rejects absolute paths and `..` traversal.
+        let rel_path = match entry.enclosed_name() {
+            Some(p) => p,
+            None => {
+                return Err(format!(
+                    "Refused unsafe zip entry: {}",
+                    entry.name()
+                ));
+            }
+        };
+
+        let out_path = dest.join(&rel_path);
+
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)
+                .map_err(|e| format!("Failed to create dir '{}': {}", out_path.display(), e))?;
+            continue;
+        }
+
+        if let Some(parent) = out_path.parent() {
+            if !parent.exists() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("Failed to create parent '{}': {}", parent.display(), e))?;
+            }
+        }
+
+        let mut outfile = fs::File::create(&out_path)
+            .map_err(|e| format!("Failed to create '{}': {}", out_path.display(), e))?;
+        std::io::copy(&mut entry, &mut outfile)
+            .map_err(|e| format!("Failed to write '{}': {}", out_path.display(), e))?;
+    }
+
+    Ok(())
+}
+
+/// Remove Zone.Identifier alternate data streams from .ps1, .cmd, .bat, .exe files.
+/// On NTFS these are exposed as `<path>:Zone.Identifier`, so we can delete them by
+/// calling `fs::remove_file` on that stream name directly. No PowerShell needed.
+pub fn unblock_scripts(dir: &Path) {
+    let extensions = ["ps1", "cmd", "bat", "exe"];
+
+    for entry in walkdir::WalkDir::new(dir)
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+    {
+        let path = entry.path();
+        let is_script = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|ext| extensions.iter().any(|target| target.eq_ignore_ascii_case(ext)))
+            .unwrap_or(false);
+
+        if !is_script {
+            continue;
+        }
+
+        // Build the ADS path: `<file>:Zone.Identifier`. If the stream does not
+        // exist the delete will fail with NotFound, which we ignore.
+        let mut ads = path.as_os_str().to_owned();
+        ads.push(":Zone.Identifier");
+        let _ = fs::remove_file(&ads);
+    }
 }

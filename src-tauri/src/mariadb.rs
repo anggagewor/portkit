@@ -4,12 +4,15 @@ use std::process::Command;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use crate::config::PortkitConfig;
+use crate::config::ConfigCache;
 use crate::crypto;
 
 /// Initialize MariaDB for a specific version: run mysql_install_db, set root password, store encrypted.
-pub fn initialize(version: &str, password: &str) -> Result<String, String> {
-    let mut config = PortkitConfig::load()?;
+///
+/// Writes go through the [`ConfigCache`] so there is a single writer path for
+/// credentials and settings; callers no longer need to `reload()` after this.
+pub fn initialize(version: &str, password: &str, cache: &ConfigCache) -> Result<String, String> {
+    let config = cache.read()?;
 
     let service = config.services.get("mariadb")
         .ok_or("MariaDB service not configured")?;
@@ -38,15 +41,25 @@ pub fn initialize(version: &str, password: &str) -> Result<String, String> {
         // just re-register credentials so the service can start.
         log::info!("MariaDB {} data directory already exists, re-registering credentials", version);
     } else {
-        // Fresh init: run mysql_install_db
+        // Fresh init: run mysql_install_db.
+        // The root password must not be passed as a CLI argument because Windows
+        // exposes command lines to any process with PROCESS_QUERY_INFORMATION.
+        // Instead we write a short-lived defaults file with the password and
+        // pass it via --defaults-file.
         let install_exe = find_install_db(&version_bin)?;
 
-        let output = Command::new(&install_exe)
+        let defaults_file = write_temp_defaults(password)?;
+
+        let result = Command::new(&install_exe)
+            .arg(format!("--defaults-file={}", defaults_file.display()))
             .arg(format!("--datadir={}", data_dir))
-            .arg(format!("--password={}", password))
             .creation_flags(0x08000000)
-            .output()
-            .map_err(|e| format!("Failed to run mysql_install_db: {}", e))?;
+            .output();
+
+        // Best-effort cleanup regardless of outcome.
+        let _ = std::fs::remove_file(&defaults_file);
+
+        let output = result.map_err(|e| format!("Failed to run mysql_install_db: {}", e))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -56,18 +69,20 @@ pub fn initialize(version: &str, password: &str) -> Result<String, String> {
         }
     }
 
-    // Encrypt and store password for this version
+    // Encrypt and persist through the cache so in-memory and on-disk stay in sync.
     let encrypted = crypto::encrypt(password)?;
-    config.credentials.mariadb_passwords.insert(version.to_string(), encrypted);
-    config.credentials.mariadb_initialized.insert(version.to_string(), true);
-    config.save()?;
+    let version_owned = version.to_string();
+    cache.write(|cfg| {
+        cfg.credentials.mariadb_passwords.insert(version_owned.clone(), encrypted);
+        cfg.credentials.mariadb_initialized.insert(version_owned, true);
+    })?;
 
     Ok(format!("MariaDB {} initialized successfully", version))
 }
 
 /// Get the decrypted MariaDB root password for a specific version
-pub fn get_password(version: &str) -> Result<String, String> {
-    let config = PortkitConfig::load()?;
+pub fn get_password(version: &str, cache: &ConfigCache) -> Result<String, String> {
+    let config = cache.read()?;
 
     let is_init = config.credentials.mariadb_initialized.get(version).copied().unwrap_or(false);
     if !is_init {
@@ -85,9 +100,36 @@ pub fn get_password(version: &str) -> Result<String, String> {
 }
 
 /// Check if a specific MariaDB version has been initialized
-pub fn is_initialized(version: &str) -> Result<bool, String> {
-    let config = PortkitConfig::load()?;
+pub fn is_initialized(version: &str, cache: &ConfigCache) -> Result<bool, String> {
+    let config = cache.read()?;
     Ok(config.credentials.mariadb_initialized.get(version).copied().unwrap_or(false))
+}
+
+/// Write a temporary MariaDB defaults file with the given root password.
+/// The file is created in the user's temp directory with a unique name and
+/// should be deleted by the caller after use. Passing the password this way
+/// avoids exposing it in the process command line.
+fn write_temp_defaults(password: &str) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("portkit_mysql_{}.cnf", unique));
+
+    let content = format!(
+        "[mysql_install_db]\npassword={}\n\n[client]\npassword={}\n",
+        password, password
+    );
+
+    let mut file = std::fs::File::create(&path)
+        .map_err(|e| format!("Failed to create temp defaults file: {}", e))?;
+    file.write_all(content.as_bytes())
+        .map_err(|e| format!("Failed to write temp defaults file: {}", e))?;
+    file.sync_all().ok();
+
+    Ok(path)
 }
 
 /// Find the mysql_install_db executable in a MariaDB version directory

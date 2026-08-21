@@ -1,6 +1,5 @@
 /// Tests for downloader.rs — temp file uniqueness, unblock scripts logic
 use std::fs;
-use std::path::Path;
 
 #[test]
 fn test_temp_filename_uniqueness() {
@@ -115,4 +114,55 @@ fn test_extract_cleanup_on_success() {
 
     assert!(final_dest.join("file.exe").exists());
     assert!(!extract_temp.exists(), "_extract_temp_ should be cleaned up");
+}
+
+// ─── validate_version_name ────────────────────────────────────────
+
+use portkit_lib::downloader::validate_version_name;
+
+#[test]
+fn test_validate_version_name_accepts_reasonable_names() {
+    for name in [
+        "nginx-1.28.4",
+        "php-8.3.33-nts-Win32-vs16-x64",
+        "mariadb-11.4.6-winx64",
+        "node-v22.23.2-win-x64",
+        "custom_build.2025_01",
+    ] {
+        assert!(validate_version_name(name).is_ok(), "expected '{}' to pass", name);
+    }
+}
+
+#[test]
+fn test_validate_version_name_rejects_path_traversal() {
+    for name in [
+        "..",
+        "../etc",
+        "..\\Windows",
+        "foo/bar",
+        "foo\\bar",
+        "C:\\Windows",
+        "with space",
+        "with;semi",
+        "with|pipe",
+        "with\"quote",
+        "with'apos",
+        "with$var",
+        "",
+        ".",
+    ] {
+        assert!(
+            validate_version_name(name).is_err(),
+            "expected '{}' to be rejected",
+            name
+        );
+    }
+}
+
+#[test]
+fn test_validate_version_name_length_bound() {
+    let long = "a".repeat(129);
+    assert!(validate_version_name(&long).is_err());
+    let ok = "a".repeat(128);
+    assert!(validate_version_name(&ok).is_ok());
 }

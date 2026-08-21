@@ -3,7 +3,6 @@
 #[cfg(windows)]
 mod junction_tests {
     use std::fs;
-    use std::path::Path;
 
     /// Helper: create a workspace with version directories
     fn setup_junction_workspace() -> tempfile::TempDir {

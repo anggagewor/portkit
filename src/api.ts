@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import type { AppState, Settings, PhpInstance, QueryResult } from './types'
+import type { AppState, Settings, PhpInstance } from './types'
 
 export async function getAppState(): Promise<AppState> {
   return invoke<AppState>('get_app_state')
@@ -63,24 +63,6 @@ export async function isMariadbInitialized(version: string): Promise<boolean> {
 
 export async function getMariadbPassword(version: string): Promise<string> {
   return invoke<string>('get_mariadb_password', { version })
-}
-
-// ─── Database Manager ─────────────────────────────────────────────
-
-export async function dbListDatabases(): Promise<string[]> {
-  return invoke<string[]>('db_list_databases')
-}
-
-export async function dbListTables(database: string): Promise<string[]> {
-  return invoke<string[]>('db_list_tables', { database })
-}
-
-export async function dbDescribeTable(database: string, table: string): Promise<QueryResult> {
-  return invoke<QueryResult>('db_describe_table', { database, table })
-}
-
-export async function dbRunQuery(sql: string, database?: string): Promise<QueryResult> {
-  return invoke<QueryResult>('db_run_query', { sql, database: database || null })
 }
 
 // ─── Vhost Management ─────────────────────────────────────────────
@@ -152,16 +134,6 @@ export async function listPhpExtensions(version: string): Promise<PhpExtension[]
 
 export async function togglePhpExtension(version: string, extName: string, enabled: boolean): Promise<string> {
   return invoke<string>('toggle_php_extension', { version, extName, enabled })
-}
-
-// ─── Database Import/Export ───────────────────────────────────────
-
-export async function dbExport(database: string, outputPath: string): Promise<string> {
-  return invoke<string>('db_export', { database, outputPath })
-}
-
-export async function dbImport(database: string, sqlPath: string): Promise<string> {
-  return invoke<string>('db_import', { database, sqlPath })
 }
 
 // ─── Update Checker ───────────────────────────────────────────────

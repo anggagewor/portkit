@@ -32,15 +32,117 @@ fn kill_process_tree(pid: u32) {
         .output();
 }
 
+/// Return true if the given PID belongs to a process whose image name matches
+/// `expected_exe` (case-insensitive). Used to guard against killing a
+/// completely unrelated process that happened to inherit a recycled PID.
+fn pid_matches_image(pid: u32, expected_exe: &str) -> bool {
+    let output = Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let output = match output {
+        Ok(o) => o,
+        Err(_) => return false,
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    stdout.contains(&expected_exe.to_lowercase())
+}
+
+/// Kill `pid` only if it currently belongs to `expected_exe`. Prevents killing
+/// unrelated processes when a PID has been recycled between when we read it
+/// and when we act on it.
+fn kill_pid_if_matches(pid: u32, expected_exe: &str) {
+    if pid_matches_image(pid, expected_exe) {
+        kill_process_tree(pid);
+    }
+}
+
+/// Attempt a graceful MariaDB shutdown via `mariadb-admin shutdown` (or the
+/// legacy `mysqladmin`). The root password is passed through a short-lived
+/// `--defaults-file` so it never appears on the process command line. Returns
+/// true only when the admin tool exits successfully.
+fn try_graceful_mariadb_shutdown(
+    bin_link: &str,
+    active_version: &str,
+    config: &PortkitConfig,
+) -> bool {
+    // Locate the admin tool.
+    let admin_candidates = [
+        format!("{}\\bin\\mariadb-admin.exe", bin_link),
+        format!("{}\\bin\\mysqladmin.exe", bin_link),
+    ];
+    let admin = match admin_candidates.iter().find(|p| Path::new(p).exists()) {
+        Some(p) => p.clone(),
+        None => return false,
+    };
+
+    // We need the root password to authenticate. If MariaDB isn't initialized
+    // for this version, there is no password to use — skip.
+    let is_init = config
+        .credentials
+        .mariadb_initialized
+        .get(active_version)
+        .copied()
+        .unwrap_or(false);
+    if !is_init {
+        return false;
+    }
+    let encrypted = match config.credentials.mariadb_passwords.get(active_version) {
+        Some(v) if !v.is_empty() => v,
+        _ => return false,
+    };
+    let password = match crate::crypto::decrypt(encrypted) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+
+    let defaults = match write_temp_mysql_defaults(&password) {
+        Ok(p) => p,
+        Err(_) => return false,
+    };
+
+    let output = Command::new(&admin)
+        .arg(format!("--defaults-file={}", defaults.display()))
+        .args(["-u", "root", "shutdown"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    let _ = std::fs::remove_file(&defaults);
+
+    match output {
+        Ok(o) => o.status.success(),
+        Err(_) => false,
+    }
+}
+
+/// Write a temp `[client]`-style defaults file containing the password.
+fn write_temp_mysql_defaults(password: &str) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("portkit_mysqladmin_{}.cnf", unique));
+
+    let content = format!("[client]\npassword={}\n", password);
+    let mut file = std::fs::File::create(&path)?;
+    file.write_all(content.as_bytes())?;
+    file.sync_all().ok();
+    Ok(path)
+}
+
 /// Kill nginx by known PIDs (master from PID file + tracked child PID).
-/// This avoids killing unrelated nginx processes on the system.
+/// This avoids killing unrelated nginx processes on the system: the PID from
+/// the PID file is only killed if it is currently an `nginx.exe`.
 fn kill_nginx_by_pid(bin_link: &str, child: &mut Child) {
     // Try killing via PID file first (this is the authoritative master PID)
     if let Some(master_pid) = read_nginx_pid(bin_link) {
-        kill_process_tree(master_pid);
+        kill_pid_if_matches(master_pid, "nginx.exe");
     }
 
-    // Also kill the tracked child handle (may be same PID, that's fine)
+    // Also kill the tracked child handle (may be same PID, that's fine).
+    // We hold the Child handle so the PID cannot have been recycled yet.
     let _ = child.kill();
 }
 
@@ -181,11 +283,9 @@ impl ServiceManager {
             if !graceful_ok {
                 if let Some(mut child) = procs.remove(service_id) {
                     kill_nginx_by_pid(&bin_link, &mut child);
-                } else {
-                    // No tracked child, try PID file
-                    if let Some(pid) = read_nginx_pid(&bin_link) {
-                        kill_process_tree(pid);
-                    }
+                } else if let Some(pid) = read_nginx_pid(&bin_link) {
+                    // No tracked child — kill only if PID really is nginx.
+                    kill_pid_if_matches(pid, "nginx.exe");
                 }
             } else {
                 procs.remove(service_id);
@@ -194,15 +294,35 @@ impl ServiceManager {
             // Verify the master process is gone, kill by PID file as last resort
             std::thread::sleep(std::time::Duration::from_millis(200));
             if let Some(pid) = read_nginx_pid(&bin_link) {
-                // Check if PID is still alive
-                let check = Command::new("tasklist")
-                    .args(["/FI", &format!("PID eq {}", pid), "/NH"])
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-                if let Ok(output) = check {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    if stdout.contains("nginx.exe") {
-                        kill_process_tree(pid);
+                kill_pid_if_matches(pid, "nginx.exe");
+            }
+
+            return Ok(format!("{} stopped", service.name));
+        }
+
+        if service_id == "mariadb" {
+            // Try a graceful shutdown via mariadb-admin so InnoDB flushes cleanly.
+            // We call it in a scope where the child handle isn't held so the
+            // caller side can still track state. On success or failure we fall
+            // through to the generic kill path as a safety net.
+            let bin_link = service.bin_link.replace('/', "\\");
+            let active_version = service.active_version.clone();
+            let graceful = try_graceful_mariadb_shutdown(&bin_link, &active_version, config);
+
+            if let Some(mut child) = procs.remove(service_id) {
+                if !graceful {
+                    let _ = child.kill();
+                } else {
+                    // Give the daemon a moment to exit on its own, then reap.
+                    for _ in 0..20 {
+                        match child.try_wait() {
+                            Ok(Some(_)) => break,
+                            _ => std::thread::sleep(std::time::Duration::from_millis(100)),
+                        }
+                    }
+                    // If it's still there, force it.
+                    if let Ok(None) = child.try_wait() {
+                        let _ = child.kill();
                     }
                 }
             }
@@ -241,18 +361,22 @@ impl ServiceManager {
 
     // ─── Shutdown ──────────────────────────────────────────────────────
 
-    /// Kill all running services and PHP instances (called on app exit)
-    pub fn shutdown_all(&self) {
+    /// Kill all running services and PHP instances (called on app exit).
+    /// Uses the provided ConfigCache to avoid reloading from disk during shutdown.
+    pub fn shutdown_all(&self, cache: &crate::config::ConfigCache) {
+        // Snapshot the config once. If reading fails (poisoned lock, etc.) we
+        // still make a best-effort kill without service-specific graceful paths.
+        let config_snapshot = cache.read().ok();
+
         // Stop regular services
         if let Ok(mut procs) = self.processes.lock() {
             for (id, child) in procs.iter_mut() {
-                // Special handling for nginx
-                if id == "nginx" {
-                    // Try graceful stop with -p prefix
-                    let mut graceful_ok = false;
-                    let mut bin_link_for_pid = String::new();
-                    if let Ok(config) = crate::config::PortkitConfig::load() {
-                        if let Some(svc) = config.services.get("nginx") {
+                match (id.as_str(), config_snapshot.as_ref()) {
+                    ("nginx", Some(cfg)) => {
+                        // Graceful stop via `nginx -s stop`, fallback to PID kill.
+                        let mut graceful_ok = false;
+                        let mut bin_link_for_pid = String::new();
+                        if let Some(svc) = cfg.services.get("nginx") {
                             let bin_link = svc.bin_link.replace('/', "\\");
                             bin_link_for_pid = bin_link.clone();
                             let exe_path = std::path::Path::new(&bin_link).join(&svc.executable);
@@ -264,34 +388,51 @@ impl ServiceManager {
                                 graceful_ok = output.status.success();
                             }
                         }
+                        if !graceful_ok {
+                            kill_nginx_by_pid(&bin_link_for_pid, child);
+                        }
                     }
-                    // Fallback: kill by PID
-                    if !graceful_ok {
-                        kill_nginx_by_pid(&bin_link_for_pid, child);
+                    ("mariadb", Some(cfg)) => {
+                        // Try `mariadb-admin shutdown` first so InnoDB flushes.
+                        let mut graceful_ok = false;
+                        if let Some(svc) = cfg.services.get("mariadb") {
+                            let bin_link = svc.bin_link.replace('/', "\\");
+                            graceful_ok = try_graceful_mariadb_shutdown(
+                                &bin_link,
+                                &svc.active_version,
+                                cfg,
+                            );
+                        }
+                        if graceful_ok {
+                            // Reap the daemon within a bounded window.
+                            for _ in 0..30 {
+                                match child.try_wait() {
+                                    Ok(Some(_)) => break,
+                                    _ => std::thread::sleep(std::time::Duration::from_millis(100)),
+                                }
+                            }
+                            if let Ok(None) = child.try_wait() {
+                                let _ = child.kill();
+                            }
+                        } else {
+                            let _ = child.kill();
+                        }
                     }
-                } else {
-                    let _ = child.kill();
+                    _ => {
+                        let _ = child.kill();
+                    }
                 }
             }
             procs.clear();
         }
 
-        // Final safety net: kill nginx master if PID file still exists
+        // Final safety net: kill nginx master if PID file still exists.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        if let Ok(config) = crate::config::PortkitConfig::load() {
-            if let Some(svc) = config.services.get("nginx") {
+        if let Some(cfg) = config_snapshot.as_ref() {
+            if let Some(svc) = cfg.services.get("nginx") {
                 let bin_link = svc.bin_link.replace('/', "\\");
                 if let Some(pid) = read_nginx_pid(&bin_link) {
-                    let check = Command::new("tasklist")
-                        .args(["/FI", &format!("PID eq {}", pid), "/NH"])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output();
-                    if let Ok(output) = check {
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        if stdout.contains("nginx.exe") {
-                            kill_process_tree(pid);
-                        }
-                    }
+                    kill_pid_if_matches(pid, "nginx.exe");
                 }
             }
         }
@@ -310,25 +451,17 @@ impl ServiceManager {
     /// Kill stale nginx/php-cgi processes left over from a previous session
     /// (e.g., after a crash, force-close, or system restart without proper shutdown).
     /// Called during app startup before any services are started.
-    pub fn cleanup_orphans(&self) {
-        if let Ok(config) = crate::config::PortkitConfig::load() {
+    pub fn cleanup_orphans(&self, cache: &crate::config::ConfigCache) {
+        if let Ok(config) = cache.read() {
             // Cleanup stale nginx via PID file
             if let Some(svc) = config.services.get("nginx") {
                 let bin_link = svc.bin_link.replace('/', "\\");
                 if let Some(pid) = read_nginx_pid(&bin_link) {
-                    // Verify the PID is actually nginx
-                    let check = Command::new("tasklist")
-                        .args(["/FI", &format!("PID eq {}", pid), "/NH"])
-                        .creation_flags(CREATE_NO_WINDOW)
-                        .output();
-                    if let Ok(output) = check {
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        if stdout.contains("nginx.exe") {
-                            log::info!("Cleaning up orphaned nginx process (PID: {})", pid);
-                            kill_process_tree(pid);
-                            // Give it a moment to terminate
-                            std::thread::sleep(std::time::Duration::from_millis(100));
-                        }
+                    if pid_matches_image(pid, "nginx.exe") {
+                        log::info!("Cleaning up orphaned nginx process (PID: {})", pid);
+                        kill_process_tree(pid);
+                        // Give it a moment to terminate
+                        std::thread::sleep(std::time::Duration::from_millis(100));
                     }
                     // Remove stale PID file
                     let pid_path = Path::new(&bin_link).join("logs").join("nginx.pid");

@@ -33,8 +33,6 @@ Manage multiple versions of PHP, Nginx, MariaDB, and Node.js from a single dashb
 - **Hosts file management** — Automatic `127.0.0.1` entries in Windows hosts file (UAC-elevated, no manual editing)
 
 ### Database
-- **Database Manager** — Browse databases, tables, run SQL queries with server-side pagination
-- **Database Import/Export** — Import `.sql` files and export databases via mariadb-dump
 - **MariaDB initialization** — First-run setup wizard with encrypted root password storage (per-version)
 - **Per-version data isolation** — Each MariaDB version gets its own data directory, preventing cross-version corruption
 
@@ -149,11 +147,6 @@ cargo test --test test_downloader   # 5 tests — temp file uniqueness, unblock 
    - Reloads nginx
 5. Open `https://myapp.test` in your browser — no warnings
 
-### Database Import/Export
-
-- **Export:** From Database Manager, select a database and export to `.sql` file via mariadb-dump
-- **Import:** Select a `.sql` file to import into any database
-
 ### Logs
 
 Navigate to **Logs** page:
@@ -190,7 +183,7 @@ Includes:
 src/                    ← Vue 3 frontend
 ├── components/         ← ServiceCard, PhpFpmList, SetupWizard, MariadbSetupModal
 ├── composables/        ← useTheme, useServicePolling
-├── pages/              ← Dashboard, Database, Vhost, Logs, Settings
+├── pages/              ← Dashboard, Vhost, Logs, Settings
 ├── router.ts           ← Vue Router configuration
 ├── api.ts              ← Tauri IPC calls
 └── types.ts            ← TypeScript interfaces
@@ -200,7 +193,6 @@ src-tauri/src/          ← Rust backend
 ├── commands.rs         ← Tauri command handlers
 ├── config.rs           ← Config read/write, scaffold, ConfigCache (RwLock)
 ├── crypto.rs           ← AES-256-GCM encrypt/decrypt with machine fingerprint
-├── db.rs               ← Database queries, import/export (streaming)
 ├── downloader.rs       ← HTTP download with progress events + auto-unblock scripts
 ├── error.rs            ← Structured AppError enum with error codes
 ├── job.rs              ← Windows Job Object (auto-kill children on crash)
@@ -233,8 +225,9 @@ packages/               ← Shared libraries
 
 ## Security
 
-- **SQL Injection Prevention** — All database/table names validated with strict identifier rules before use in queries
+- **Version name validation** — All version identifiers coming from the frontend are whitelisted (alphanumeric + `.-_`) before being joined into filesystem paths or interpolated into shell commands, preventing path traversal and command injection
 - **Encrypted Credentials** — AES-256-GCM with machine-specific key derivation (COMPUTERNAME + USERNAME + salt); machine fingerprint stored on first encryption with clear error messages on mismatch (e.g., renamed PC, Run as Administrator)
+- **No password on command line** — MariaDB root password is passed via a short-lived `--defaults-file` on init, not as a CLI argument, so it never appears in the process list
 - **Process Isolation** — Windows Job Objects with `KILL_ON_JOB_CLOSE` guarantee all child processes die with Portkit, even on crash or force-kill. No orphan processes possible at the kernel level.
 - **Content Security Policy** — Restrictive CSP enabled in production (script-src 'self', whitelisted connect-src)
 - **UAC Elevation** — Privileged operations (CA install, hosts file) use `Start-Process -Verb RunAs` for least-privilege
