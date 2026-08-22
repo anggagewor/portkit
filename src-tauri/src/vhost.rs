@@ -307,14 +307,45 @@ pub fn ensure_nginx_include(config: &PortkitConfig) -> Result<(), String> {
     let nginx_service = config.services.get("nginx")
         .ok_or("Nginx service not configured")?;
 
+    // If nginx has no active version, the junction/config won't exist yet
+    if nginx_service.active_version.is_empty() {
+        return Err("Nginx is not installed yet. Please download and activate a version first.".to_string());
+    }
+
     let config_file = nginx_service.config_file.as_ref()
         .ok_or("Nginx config file path not set")?;
 
     let config_file_win = config_file.replace('/', "\\");
-    let conf_path = Path::new(&config_file_win);
-    if !conf_path.exists() {
-        return Err(format!("Nginx config not found: {}", conf_path.display()));
+    let conf_path_buf: PathBuf;
+
+    if Path::new(&config_file_win).exists() {
+        conf_path_buf = PathBuf::from(&config_file_win);
+    } else {
+        // Junction might not resolve properly (e.g., after reinstall or stale cache).
+        // Fallback: resolve the real path via versions_dir/active_version.
+        let versions_dir = nginx_service.versions_dir.replace('/', "\\");
+        let fallback = Path::new(&versions_dir)
+            .join(&nginx_service.active_version)
+            .join("conf")
+            .join("nginx.conf");
+
+        if fallback.exists() {
+            log::info!(
+                "Nginx config not found via junction path '{}', using direct path '{}'",
+                config_file_win,
+                fallback.display()
+            );
+            conf_path_buf = fallback;
+        } else {
+            return Err(format!(
+                "Nginx config not found at '{}' nor at '{}'. Try switching Nginx version or re-downloading.",
+                config_file_win,
+                fallback.display()
+            ));
+        }
     }
+
+    let conf_path = conf_path_buf.as_path();
 
     let content = fs::read_to_string(conf_path)
         .map_err(|e| format!("Failed to read nginx.conf: {}", e))?;
