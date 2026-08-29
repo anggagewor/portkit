@@ -1,17 +1,21 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
+import { useRouter } from 'vue-router'
 import {
   Globe, Plus, Trash2, ShieldCheck, ShieldOff, ExternalLink,
   ToggleLeft, ToggleRight, Lock, FolderOpen,
 } from '@lucide/vue'
-import { BaseCard, BaseButton, BaseInput, BaseSelect, BaseToggle, BaseBadge, BaseModal } from '@purdia/ui'
-import type { SelectOption } from '@purdia/ui'
+import { BaseCard, BaseButton, BaseInput, BaseSelect, BaseToggle, BaseBadge, BaseModal, BaseTable } from '@purdia/ui'
+import type { SelectOption, TableColumn } from '@purdia/ui'
 import { open } from '@tauri-apps/plugin-dialog'
 import type { VhostEntry, PhpInstance } from '../types'
+import PageHeader from '../components/PageHeader.vue'
 import {
   listVhosts, createVhost, deleteVhost, toggleVhost,
   installCa, checkCaInstalled, getPhpInstances,
 } from '../api'
+
+const router = useRouter()
 
 const vhosts = ref<VhostEntry[]>([])
 const phpInstances = ref<PhpInstance[]>([])
@@ -35,6 +39,18 @@ const newSsl = ref(true)
 
 // Delete confirm
 const confirmDelete = ref<string | null>(null)
+
+function openDetail(domain: string) {
+  router.push({ name: 'vhost-detail', params: { domain } })
+}
+
+const columns: TableColumn[] = [
+  { key: 'domain', label: 'Domain' },
+  { key: 'root', label: 'Root' },
+  { key: 'php', label: 'PHP', width: '10rem' },
+  { key: 'status', label: 'Status', width: '7rem', align: 'center' },
+  { key: 'actions', label: '', width: '8rem', align: 'right' },
+]
 
 const phpOptions = computed<SelectOption[]>(() => [
   { label: 'None (static files)', value: '' },
@@ -157,25 +173,30 @@ function openInBrowser(domain: string, ssl: boolean) {
   window.open(`${protocol}://${domain}`, '_blank')
 }
 
+// BaseTable's slots type rows as Record<string, unknown>; narrow back to VhostEntry.
+function asVhost(row: Record<string, unknown>) {
+  return row as unknown as VhostEntry
+}
+
 onMounted(refresh)
 </script>
 
 <template>
   <div>
-    <div class="flex items-center justify-between mb-6">
-      <div>
-        <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Vhost Management</h2>
-        <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Configure virtual hosts for your projects</p>
-      </div>
-      <div class="flex items-center gap-2">
+    <PageHeader
+      index="02 / Panel"
+      title="Vhost Management"
+      description="Local domains for your projects, with auto-generated SSL"
+    >
+      <template #actions>
         <BaseButton variant="primary" size="sm" :icon="Plus" @click="showCreate = true">
           Add Vhost
         </BaseButton>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- CA Status Banner -->
-    <BaseCard variant="bordered" class="mb-4">
+    <BaseCard variant="bordered" class="mb-4 status-rail" :class="caInstalled ? 'border-l-emerald-500' : 'border-l-amber-500'">
       <div class="flex items-center justify-between">
         <div class="flex items-center gap-3">
           <div
@@ -189,7 +210,7 @@ onMounted(refresh)
           </div>
           <div>
             <p class="text-sm font-medium text-gray-900 dark:text-gray-100">
-              {{ caInstalled ? 'Local CA Trusted' : 'Local CA Not Installed' }}
+              {{ caInstalled ? 'Local CA trusted' : 'Local CA not installed' }}
             </p>
             <p class="text-xs text-gray-500 dark:text-gray-400">
               {{ caInstalled
@@ -229,65 +250,80 @@ onMounted(refresh)
     </div>
 
     <!-- Empty state -->
-    <div v-else-if="vhosts.length === 0" class="text-center py-12">
-      <Globe class="w-10 h-10 mx-auto mb-3 text-gray-300 dark:text-gray-600" />
-      <p class="text-sm text-gray-500 dark:text-gray-400 mb-1">No virtual hosts configured</p>
-      <p class="text-xs text-gray-400 dark:text-gray-500">Click "Add Vhost" to create your first domain</p>
+    <div v-else-if="vhosts.length === 0" class="text-center py-16 border border-dashed border-gray-200 dark:border-gray-700 rounded-xl">
+      <Globe class="w-9 h-9 mx-auto mb-3 text-gray-300 dark:text-gray-600" />
+      <p class="text-sm text-gray-600 dark:text-gray-300 mb-1 font-medium">No virtual hosts yet</p>
+      <p class="text-xs text-gray-400 dark:text-gray-500">Click "Add Vhost" to point a domain at a project folder</p>
     </div>
 
-    <!-- Vhost list -->
-    <div v-else class="space-y-3">
-      <BaseCard v-for="vh in vhosts" :key="vh.domain" variant="bordered">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-3 min-w-0">
-            <div
-              class="w-2.5 h-2.5 rounded-full shrink-0"
-              :class="vh.enabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'"
+    <!-- Vhost table -->
+    <BaseCard v-else variant="bordered" flush>
+      <BaseTable
+        :columns="columns"
+        :data="vhosts as unknown as Record<string, unknown>[]"
+        compact
+        @row-click="(row: Record<string, unknown>) => openDetail(asVhost(row).domain)"
+      >
+        <template #cell-domain="{ row }">
+          <div class="flex items-center gap-2 min-w-0">
+            <span
+              class="w-1.5 h-1.5 rounded-full shrink-0"
+              :class="asVhost(row).enabled ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'"
             />
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100 truncate">
-                  {{ vh.domain }}
-                </h3>
-                <BaseBadge v-if="vh.ssl" variant="info" size="sm">
-                  <Lock class="w-3 h-3 mr-0.5 inline" />SSL
-                </BaseBadge>
-                <BaseBadge v-if="!vh.enabled" variant="secondary" size="sm">Disabled</BaseBadge>
-              </div>
-              <p class="text-xs text-gray-500 dark:text-gray-400 truncate mt-0.5">
-                {{ vh.root }}
-                <span v-if="vh.php_version" class="ml-2 text-primary-500">{{ vh.php_version }}</span>
-              </p>
-            </div>
+            <span class="font-display font-semibold text-[0.85rem] text-gray-900 dark:text-gray-100 truncate">
+              {{ asVhost(row).domain }}
+            </span>
+            <Lock v-if="asVhost(row).ssl" class="w-3 h-3 text-primary-500 dark:text-primary-400 shrink-0" />
           </div>
+        </template>
 
-          <div class="flex items-center gap-1 shrink-0">
+        <template #cell-root="{ row }">
+          <span class="nameplate text-gray-400 dark:text-gray-500 truncate block max-w-xs">
+            {{ asVhost(row).root }}
+          </span>
+        </template>
+
+        <template #cell-php="{ row }">
+          <span v-if="asVhost(row).php_version" class="nameplate text-primary-500 dark:text-primary-400">
+            {{ asVhost(row).php_version }}
+          </span>
+          <span v-else class="text-xs text-gray-400 dark:text-gray-500">&mdash;</span>
+        </template>
+
+        <template #cell-status="{ row }">
+          <BaseBadge :variant="asVhost(row).enabled ? 'success' : 'secondary'" size="sm">
+            {{ asVhost(row).enabled ? 'Active' : 'Disabled' }}
+          </BaseBadge>
+        </template>
+
+        <template #cell-actions="{ row }">
+          <div class="flex items-center justify-end gap-1" @click.stop>
             <BaseButton
               variant="ghost"
               size="sm"
               :icon="ExternalLink"
-              @click="openInBrowser(vh.domain, vh.ssl)"
+              @click="openInBrowser(asVhost(row).domain, asVhost(row).ssl)"
               title="Open in browser"
             />
             <BaseButton
               variant="ghost"
               size="sm"
-              :icon="vh.enabled ? ToggleRight : ToggleLeft"
-              @click="handleToggle(vh.domain, vh.enabled)"
-              :title="vh.enabled ? 'Disable' : 'Enable'"
+              :icon="asVhost(row).enabled ? ToggleRight : ToggleLeft"
+              @click="handleToggle(asVhost(row).domain, asVhost(row).enabled)"
+              :title="asVhost(row).enabled ? 'Disable' : 'Enable'"
             />
             <BaseButton
               variant="ghost"
               size="sm"
               :icon="Trash2"
-              @click="handleDelete(vh.domain)"
-              :title="confirmDelete === vh.domain ? 'Click again to confirm' : 'Delete'"
-              :class="confirmDelete === vh.domain ? 'text-red-500' : ''"
+              @click="handleDelete(asVhost(row).domain)"
+              :title="confirmDelete === asVhost(row).domain ? 'Click again to confirm' : 'Delete'"
+              :class="confirmDelete === asVhost(row).domain ? 'text-red-500' : ''"
             />
           </div>
-        </div>
-      </BaseCard>
-    </div>
+        </template>
+      </BaseTable>
+    </BaseCard>
 
     <!-- Create Vhost Modal -->
     <BaseModal :model-value="showCreate" size="md" @update:model-value="showCreate = $event">
@@ -298,7 +334,7 @@ onMounted(refresh)
               <Globe class="w-5 h-5 text-primary-500" />
             </div>
             <div>
-              <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100">New Virtual Host</h3>
+              <h3 class="font-display font-semibold text-lg text-gray-900 dark:text-gray-100">New virtual host</h3>
               <p class="text-sm text-gray-500 dark:text-gray-400">Create a local domain for your project</p>
             </div>
           </div>

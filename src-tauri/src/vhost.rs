@@ -214,27 +214,57 @@ fn validate_domain(domain: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Check whether a domain currently has any entry in the Windows hosts file
+/// (used both to skip redundant writes and to report status in the UI).
+pub fn hosts_entry_exists(domain: &str) -> Result<bool, String> {
+    let hosts_path = r"C:\Windows\System32\drivers\etc\hosts";
+    let content = fs::read_to_string(hosts_path)
+        .map_err(|e| format!("Failed to read hosts file: {}", e))?;
+
+    Ok(content.lines().any(|line| {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            return false;
+        }
+        trimmed.split_whitespace().any(|part| part == domain)
+    }))
+}
+
+/// Paths and existence checks relevant to a single vhost, surfaced to the UI
+/// detail view (nginx config location, hosts file registration).
+pub struct VhostPaths {
+    pub nginx_conf_path: String,
+    pub nginx_conf_exists: bool,
+    pub hosts_entry_present: bool,
+}
+
+/// Resolve the nginx conf path for a vhost (respecting enabled/disabled
+/// naming) and check whether it's registered in the Windows hosts file.
+pub fn get_vhost_paths(domain: &str, enabled: bool, config: &PortkitConfig) -> Result<VhostPaths, String> {
+    let dir = vhosts_dir(config);
+    let conf_path = if enabled {
+        dir.join(format!("{}.conf", domain))
+    } else {
+        dir.join(format!("{}.conf.disabled", domain))
+    };
+
+    Ok(VhostPaths {
+        nginx_conf_exists: conf_path.exists(),
+        nginx_conf_path: conf_path.to_string_lossy().to_string(),
+        hosts_entry_present: hosts_entry_exists(domain)?,
+    })
+}
+
 /// Add a domain to the Windows hosts file (pointing to 127.0.0.1) via UAC elevation
 fn add_hosts_entry(domain: &str) -> Result<(), String> {
     let hosts_path = r"C:\Windows\System32\drivers\etc\hosts";
 
     // First check if entry already exists (reading doesn't need admin)
-    let content = fs::read_to_string(hosts_path)
-        .map_err(|e| format!("Failed to read hosts file: {}", e))?;
+    if hosts_entry_exists(domain)? {
+        return Ok(());
+    }
 
     let entry_line = format!("127.0.0.1    {}", domain);
-    if content.lines().any(|line| {
-        let trimmed = line.trim();
-        // Skip comments
-        if trimmed.starts_with('#') {
-            return false;
-        }
-        // Flexible matching: split on any whitespace and check for 127.0.0.1 + exact domain
-        let parts: Vec<&str> = trimmed.split_whitespace().collect();
-        parts.len() >= 2 && parts[0] == "127.0.0.1" && parts[1..].contains(&domain)
-    }) {
-        return Ok(()); // Already exists
-    }
 
     // Use PowerShell with elevation to append the entry
     let ps_command = format!(

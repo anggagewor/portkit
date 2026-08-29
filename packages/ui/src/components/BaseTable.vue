@@ -41,6 +41,9 @@ const props = withDefaults(defineProps<Props>(), {
 
 const emit = defineEmits<{
   sort: [column: string, direction: SortDirection]
+  /** Fired whenever a row is clicked, regardless of `expandable`. Useful for
+   * navigating to a detail view instead of (or in addition to) expanding. */
+  'row-click': [row: Record<string, unknown>, index: number]
 }>()
 
 const searchQuery = ref('')
@@ -111,6 +114,11 @@ function toggleRow(index: number) {
 
 function isExpanded(index: number) {
   return expandedRows.value.has(index)
+}
+
+function handleRowClick(index: number) {
+  if (props.expandable) toggleRow(index)
+  emit('row-click', filteredData.value[index], index)
 }
 </script>
 
@@ -207,7 +215,7 @@ function isExpanded(index: number) {
                 variant === 'striped' && index % 2 === 1 ? 'bg-gray-50 dark:bg-gray-800/50' : '',
                 expandable ? 'cursor-pointer' : '',
               ]"
-              @click="expandable ? toggleRow(index) : undefined"
+              @click="handleRowClick(index)"
             >
               <td
                 v-if="expandable"

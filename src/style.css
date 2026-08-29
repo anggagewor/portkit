@@ -1,3 +1,16 @@
+/* Self-hosted fonts, Latin subset only (this is a Windows-local dev tool UI). */
+/* Body copy: IBM Plex Sans (regular + medium + semibold) */
+@import '@fontsource/ibm-plex-sans/latin-400.css';
+@import '@fontsource/ibm-plex-sans/latin-500.css';
+@import '@fontsource/ibm-plex-sans/latin-600.css';
+/* Display / headings: Space Grotesk */
+@import '@fontsource/space-grotesk/latin-500.css';
+@import '@fontsource/space-grotesk/latin-600.css';
+@import '@fontsource/space-grotesk/latin-700.css';
+/* Data / nameplates: JetBrains Mono */
+@import '@fontsource/jetbrains-mono/latin-400.css';
+@import '@fontsource/jetbrains-mono/latin-500.css';
+
 @import 'tailwindcss';
 @import '../packages/tailwind/theme.css';
 @import '../packages/tailwind/colors.css';
@@ -19,4 +32,30 @@
 
 .dark ::-webkit-scrollbar-thumb {
   background: theme(--color-gray-600);
+}
+
+/* ── Signature: nameplate chip ──────────────────────────────────────
+   Bracketed monospace label used for versions, ports and paths —
+   the recurring "equipment tag" motif carried through every page. */
+.nameplate {
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.nameplate::before {
+  content: '\2039';
+  opacity: 0.5;
+  margin-right: 0.1em;
+}
+.nameplate::after {
+  content: '\203A';
+  opacity: 0.5;
+  margin-left: 0.1em;
+}
+
+/* Status rail: thick left border used instead of a small dot to show
+   service state. Color is applied per-instance via utility classes. */
+.status-rail {
+  border-left-width: 3px;
 }

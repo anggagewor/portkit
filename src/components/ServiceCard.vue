@@ -185,31 +185,36 @@ async function handleImport() {
 </script>
 
 <template>
-  <BaseCard variant="bordered">
+  <BaseCard
+    variant="bordered"
+    class="status-rail"
+    :class="service.running ? 'border-l-emerald-500' : 'border-l-gray-200 dark:border-l-gray-700'"
+  >
     <div class="flex items-center justify-between">
-      <div class="flex items-center gap-3">
-        <div
-          class="w-2.5 h-2.5 rounded-full shrink-0"
-          :class="service.running ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'"
-        />
+      <div class="flex items-center gap-3 min-w-0">
         <div>
-          <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">{{ service.name }}</h3>
-          <div class="flex items-center gap-2 mt-0.5">
-            <BaseBadge
+          <div class="flex items-center gap-2">
+            <h3 class="font-display font-semibold text-[0.95rem] text-gray-900 dark:text-gray-100">
+              {{ service.name }}
+            </h3>
+            <span
               v-if="isRunnable"
-              :variant="service.running ? 'success' : 'secondary'"
-              size="sm"
-              dot
+              class="inline-flex items-center gap-1.5 text-[0.7rem] font-medium"
+              :class="service.running ? 'text-emerald-600 dark:text-emerald-400' : 'text-gray-400 dark:text-gray-500'"
             >
+              <span
+                class="w-1.5 h-1.5 rounded-full"
+                :class="service.running ? 'bg-emerald-500 animate-pulse' : 'bg-gray-300 dark:bg-gray-600'"
+              />
               {{ service.running ? 'Running' : 'Stopped' }}
-            </BaseBadge>
+            </span>
             <BaseBadge v-if="!isRunnable" variant="secondary" size="sm">
               {{ isPhp ? 'Multi-FPM' : 'Runtime' }}
             </BaseBadge>
-            <BaseBadge v-if="service.port && isRunnable" variant="info" size="sm">
-              :{{ service.port }}
-            </BaseBadge>
           </div>
+          <p v-if="service.port && isRunnable" class="nameplate text-gray-400 dark:text-gray-500 mt-1">
+            :{{ service.port }}
+          </p>
         </div>
       </div>
 
@@ -242,7 +247,7 @@ async function handleImport() {
     </div>
 
     <!-- No versions installed -->
-    <div v-else class="mt-4 text-center py-3 bg-gray-50 dark:bg-gray-800/50 rounded-lg">
+    <div v-else class="mt-4 text-center py-3 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-dashed border-gray-200 dark:border-gray-700">
       <p class="text-sm text-gray-500 dark:text-gray-400">No versions installed</p>
     </div>
 

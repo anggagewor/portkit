@@ -5,6 +5,7 @@ import { RefreshCw, Trash2, Play, Pause } from '@lucide/vue'
 import type { SelectOption } from '@purdia/ui'
 import type { AppState } from '../types'
 import { getAppState, getLogFiles, readLog } from '../api'
+import PageHeader from '../components/PageHeader.vue'
 
 const services = ref<SelectOption[]>([])
 const logFileOptions = ref<SelectOption[]>([])
@@ -111,10 +112,7 @@ const hasLogContent = computed(() => logLines.value.length > 0)
 
 <template>
   <div class="flex flex-col h-full">
-    <div class="mb-6">
-      <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Logs</h2>
-      <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">View service log files in real time</p>
-    </div>
+    <PageHeader index="03 / Panel" title="Logs" description="Tail service log files in real time" />
 
     <!-- Controls -->
     <BaseCard variant="bordered" class="mb-4">
@@ -172,10 +170,19 @@ const hasLogContent = computed(() => logLines.value.length > 0)
     </BaseCard>
 
     <!-- Log Output -->
-    <BaseCard variant="bordered" class="flex-1 min-h-0">
+    <BaseCard variant="bordered" flush class="flex-1 min-h-0 overflow-hidden">
+      <div class="flex items-center justify-between px-4 py-2.5 border-b border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/60">
+        <div class="flex items-center gap-2">
+          <span class="w-2 h-2 rounded-full shrink-0" :class="autoRefresh ? 'bg-emerald-500 animate-pulse' : 'bg-gray-300 dark:bg-gray-600'" />
+          <span class="nameplate text-gray-500 dark:text-gray-400">
+            {{ selectedLogFile ? String(selectedLogFile).split(/[/\\]/).pop() : 'no file selected' }}
+          </span>
+        </div>
+        <span class="text-[0.65rem] text-gray-400 dark:text-gray-500">{{ logLines.length }} lines</span>
+      </div>
       <div
         ref="logContainer"
-        class="h-[calc(100vh-320px)] overflow-y-auto font-mono text-xs leading-5 bg-gray-950 text-gray-200 rounded-lg p-4"
+        class="h-[calc(100vh-370px)] overflow-y-auto font-mono text-xs leading-5 bg-gray-950 text-gray-200 p-4"
       >
         <div v-if="!selectedLogFile" class="text-gray-500 italic">
           Select a service and log file to view logs

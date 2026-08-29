@@ -67,10 +67,22 @@ export async function getMariadbPassword(version: string): Promise<string> {
 
 // ─── Vhost Management ─────────────────────────────────────────────
 
-import type { VhostEntry } from './types'
+import type { VhostEntry, VhostDetail } from './types'
 
 export async function listVhosts(): Promise<VhostEntry[]> {
   return invoke<VhostEntry[]>('list_vhosts')
+}
+
+export async function getVhostDetail(domain: string): Promise<VhostDetail> {
+  return invoke<VhostDetail>('get_vhost_detail', { domain })
+}
+
+export async function openVhostInVscode(domain: string): Promise<string> {
+  return invoke<string>('open_vhost_in_vscode', { domain })
+}
+
+export async function openVhostInTerminal(domain: string): Promise<string> {
+  return invoke<string>('open_vhost_in_terminal', { domain })
 }
 
 export async function createVhost(

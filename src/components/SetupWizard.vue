@@ -52,8 +52,8 @@ async function handleSetup() {
             <Rocket class="w-5 h-5 text-primary-500" />
           </div>
           <div>
-            <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Welcome to Portkit</h2>
-            <p class="text-sm text-gray-500 dark:text-gray-400">Let's set up your development environment</p>
+            <p class="nameplate text-primary-500 dark:text-primary-400">00 / First run</p>
+            <h2 class="font-display font-semibold text-lg text-gray-900 dark:text-gray-100">Welcome to Portkit</h2>
           </div>
         </div>
       </template>
@@ -65,15 +65,15 @@ async function handleSetup() {
             The following structure will be created:
           </p>
           <div class="bg-gray-50 dark:bg-gray-800/50 rounded-lg p-3 font-mono text-xs text-gray-600 dark:text-gray-400 space-y-0.5">
-            <div>📁 your-folder/</div>
-            <div class="pl-4">📁 bin/ <span class="text-gray-400 dark:text-gray-500">← active version symlinks</span></div>
-            <div class="pl-4">📁 config/ <span class="text-gray-400 dark:text-gray-500">← service configs</span></div>
-            <div class="pl-4">📁 php/ <span class="text-gray-400 dark:text-gray-500">← PHP versions</span></div>
-            <div class="pl-4">📁 nginx/ <span class="text-gray-400 dark:text-gray-500">← Nginx versions</span></div>
-            <div class="pl-4">📁 mariadb/ <span class="text-gray-400 dark:text-gray-500">← MariaDB versions</span></div>
-            <div class="pl-4">📁 nodejs/ <span class="text-gray-400 dark:text-gray-500">← Node.js versions</span></div>
-            <div class="pl-4">📁 www/ <span class="text-gray-400 dark:text-gray-500">← web projects</span></div>
-            <div class="pl-4">📁 data/ <span class="text-gray-400 dark:text-gray-500">← database data</span></div>
+            <div>your-folder/</div>
+            <div class="pl-4">bin/ <span class="text-gray-400 dark:text-gray-500">&larr; active version symlinks</span></div>
+            <div class="pl-4">config/ <span class="text-gray-400 dark:text-gray-500">&larr; service configs</span></div>
+            <div class="pl-4">php/ <span class="text-gray-400 dark:text-gray-500">&larr; PHP versions</span></div>
+            <div class="pl-4">nginx/ <span class="text-gray-400 dark:text-gray-500">&larr; Nginx versions</span></div>
+            <div class="pl-4">mariadb/ <span class="text-gray-400 dark:text-gray-500">&larr; MariaDB versions</span></div>
+            <div class="pl-4">nodejs/ <span class="text-gray-400 dark:text-gray-500">&larr; Node.js versions</span></div>
+            <div class="pl-4">www/ <span class="text-gray-400 dark:text-gray-500">&larr; web projects</span></div>
+            <div class="pl-4">data/ <span class="text-gray-400 dark:text-gray-500">&larr; database data</span></div>
           </div>
         </div>
 

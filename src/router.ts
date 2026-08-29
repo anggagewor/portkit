@@ -14,6 +14,12 @@ const router = createRouter({
       component: () => import('./pages/VhostPage.vue'),
     },
     {
+      path: '/vhost/:domain',
+      name: 'vhost-detail',
+      component: () => import('./pages/VhostDetailPage.vue'),
+      props: true,
+    },
+    {
       path: '/settings',
       name: 'settings',
       component: () => import('./pages/SettingsPage.vue'),

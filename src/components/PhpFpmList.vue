@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { Play, Square } from '@lucide/vue'
-import { BaseButton, BaseBadge } from '@purdia/ui'
+import { BaseButton } from '@purdia/ui'
 import type { PhpInstance } from '../types'
 import { getPhpInstances, startPhpFpm, stopPhpFpm } from '../api'
 
@@ -42,29 +42,28 @@ defineExpose({ refresh })
 
 <template>
   <div class="mt-4 pt-3 border-t border-gray-100 dark:border-gray-700">
-    <p class="text-xs font-medium text-gray-500 dark:text-gray-400 mb-2">PHP-CGI Instances</p>
+    <p class="text-[0.65rem] font-semibold tracking-[0.1em] uppercase text-gray-400 dark:text-gray-500 mb-2">
+      PHP-CGI Instances
+    </p>
 
     <div v-if="instances.length === 0" class="text-xs text-gray-400 dark:text-gray-500 py-2">
       No PHP versions installed yet
     </div>
 
-    <div v-else class="space-y-2">
+    <div v-else class="space-y-1.5">
       <div
         v-for="inst in instances"
         :key="inst.version"
-        class="flex items-center justify-between py-1.5 px-2.5 rounded-lg bg-gray-50 dark:bg-gray-800/50"
+        class="flex items-center justify-between py-1.5 pl-2.5 pr-2 rounded-md bg-gray-50 dark:bg-gray-800/50 status-rail"
+        :class="inst.running ? 'border-l-emerald-500' : 'border-l-gray-200 dark:border-l-gray-700'"
       >
         <div class="flex items-center gap-2 min-w-0">
-          <div
-            class="w-2 h-2 rounded-full shrink-0"
-            :class="inst.running ? 'bg-emerald-500' : 'bg-gray-300 dark:bg-gray-600'"
-          />
           <span class="text-xs font-medium text-gray-700 dark:text-gray-300 truncate">
             {{ inst.version }}
           </span>
-          <BaseBadge v-if="inst.running" variant="info" size="sm">
+          <span v-if="inst.running" class="nameplate text-primary-500 dark:text-primary-400">
             :{{ inst.port }}
-          </BaseBadge>
+          </span>
         </div>
 
         <BaseButton

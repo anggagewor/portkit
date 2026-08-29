@@ -64,8 +64,8 @@ function close() {
             <Database class="w-5 h-5 text-primary-500" />
           </div>
           <div>
-            <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Setup MariaDB</h3>
-            <p class="text-sm text-gray-500 dark:text-gray-400">Initialize {{ version }}</p>
+            <h3 class="font-display font-semibold text-lg text-gray-900 dark:text-gray-100">Setup MariaDB</h3>
+            <p class="nameplate text-gray-500 dark:text-gray-400">{{ version }}</p>
           </div>
         </div>
 

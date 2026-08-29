@@ -35,7 +35,6 @@ pub struct DownloadEntry {
 pub struct Settings {
     pub start_minimized: bool,
     pub start_with_windows: bool,
-    pub auto_start_services: bool,
     /// Minimum port for PHP-CGI instances (default: 9000)
     #[serde(default = "default_php_port_min")]
     pub php_port_min: u16,
@@ -52,7 +51,6 @@ impl Default for Settings {
         Self {
             start_minimized: false,
             start_with_windows: false,
-            auto_start_services: false,
             php_port_min: 9000,
             php_port_max: 9099,
         }

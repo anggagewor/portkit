@@ -4,6 +4,7 @@ import { BaseCard, BaseToggle, BaseButton } from '@purdia/ui'
 import { Save, RotateCcw } from '@lucide/vue'
 import type { AppState, Settings } from '../types'
 import { getAppState, updateSettings, resetConfig } from '../api'
+import PageHeader from '../components/PageHeader.vue'
 
 const emit = defineEmits<{
   configReset: []
@@ -12,7 +13,6 @@ const emit = defineEmits<{
 const settings = ref<Settings>({
   start_minimized: false,
   start_with_windows: false,
-  auto_start_services: false,
   php_port_min: 9000,
   php_port_max: 9099,
 })
@@ -72,12 +72,9 @@ async function handleReset() {
 
 <template>
   <div>
-    <div class="mb-6">
-      <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Settings</h2>
-      <p class="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Configure Portkit behavior</p>
-    </div>
+    <PageHeader index="04 / Panel" title="Settings" description="Configure how Portkit behaves" />
 
-    <div v-if="loading" class="flex items-center justify-center py-12">
+    <div v-if="loading" class="flex items-center justify-center py-24">
       <div class="w-6 h-6 border-2 border-primary-500 border-r-transparent rounded-full animate-spin" />
     </div>
 
@@ -85,13 +82,12 @@ async function handleReset() {
       <!-- General settings -->
       <BaseCard variant="bordered">
         <template #header>
-          <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">General</h3>
+          <h3 class="text-[0.7rem] font-semibold tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">General</h3>
         </template>
 
         <div class="flex flex-col gap-4">
           <div class="block"><BaseToggle v-model="settings.start_minimized" label="Start minimized to tray" /></div>
           <div class="block"><BaseToggle v-model="settings.start_with_windows" label="Start with Windows" /></div>
-          <div class="block"><BaseToggle v-model="settings.auto_start_services" label="Auto-start services on launch" /></div>
         </div>
 
         <template #footer>
@@ -107,7 +103,7 @@ async function handleReset() {
       <!-- PHP Port Range -->
       <BaseCard variant="bordered">
         <template #header>
-          <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">PHP-CGI Ports</h3>
+          <h3 class="text-[0.7rem] font-semibold tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">PHP-CGI Ports</h3>
         </template>
 
         <div class="flex items-center gap-4">
@@ -140,23 +136,23 @@ async function handleReset() {
       <!-- Workspace info -->
       <BaseCard variant="bordered">
         <template #header>
-          <h3 class="text-sm font-semibold text-gray-900 dark:text-gray-100">Workspace</h3>
+          <h3 class="text-[0.7rem] font-semibold tracking-[0.1em] uppercase text-gray-500 dark:text-gray-400">Workspace</h3>
         </template>
 
         <div class="space-y-3">
           <div class="flex items-center gap-2 text-sm">
-            <span class="text-gray-500 dark:text-gray-400">Base Path:</span>
-            <code class="text-xs bg-gray-100 dark:bg-gray-800 px-2 py-0.5 rounded font-mono text-gray-700 dark:text-gray-300">
+            <span class="text-gray-500 dark:text-gray-400">Base path</span>
+            <span class="nameplate text-gray-700 dark:text-gray-300">
               {{ basePath || 'Not configured' }}
-            </code>
+            </span>
           </div>
         </div>
       </BaseCard>
 
       <!-- Danger zone -->
-      <BaseCard variant="bordered">
+      <BaseCard variant="bordered" class="status-rail border-l-red-400 dark:border-l-red-600">
         <template #header>
-          <h3 class="text-sm font-semibold text-red-600 dark:text-red-400">Danger Zone</h3>
+          <h3 class="text-[0.7rem] font-semibold tracking-[0.1em] uppercase text-red-600 dark:text-red-400">Danger Zone</h3>
         </template>
 
         <div>

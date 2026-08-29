@@ -319,6 +319,64 @@ pub fn list_vhosts(cache: State<'_, ConfigCache>) -> Result<Vec<config::VhostEnt
     Ok(config.vhosts.clone())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct VhostDetail {
+    pub entry: config::VhostEntry,
+    /// Path to the generated nginx server block config for this vhost.
+    pub nginx_conf_path: String,
+    pub nginx_conf_exists: bool,
+    /// Whether a `127.0.0.1 <domain>` line exists in the Windows hosts file.
+    pub hosts_entry_present: bool,
+    /// Whether a signed SSL cert/key pair has been generated for this domain.
+    pub ssl_cert_exists: bool,
+    pub project: crate::project_info::ProjectInfo,
+}
+
+/// Get a detailed view of a single vhost: resolved paths, hosts file and SSL
+/// registration status, and a summary of composer.json / package.json at its
+/// document root (if present).
+#[tauri::command]
+pub fn get_vhost_detail(
+    domain: String,
+    cache: State<'_, ConfigCache>,
+) -> Result<VhostDetail, String> {
+    let config = cache.read()?;
+
+    let entry = config.vhosts.iter().find(|v| v.domain == domain)
+        .ok_or_else(|| format!("Vhost '{}' not found", domain))?
+        .clone();
+
+    let paths = crate::vhost::get_vhost_paths(&domain, entry.enabled, &config)?;
+    let project = crate::project_info::inspect_project(&entry.root);
+
+    Ok(VhostDetail {
+        entry,
+        nginx_conf_path: paths.nginx_conf_path,
+        nginx_conf_exists: paths.nginx_conf_exists,
+        hosts_entry_present: paths.hosts_entry_present,
+        ssl_cert_exists: crate::ssl::domain_cert_exists(&config, &domain),
+        project,
+    })
+}
+
+/// Open a vhost's document root in VS Code
+#[tauri::command]
+pub fn open_vhost_in_vscode(domain: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
+    let config = cache.read()?;
+    let entry = config.vhosts.iter().find(|v| v.domain == domain)
+        .ok_or_else(|| format!("Vhost '{}' not found", domain))?;
+    crate::external_tools::open_in_vscode(&entry.root)
+}
+
+/// Open a terminal at a vhost's document root
+#[tauri::command]
+pub fn open_vhost_in_terminal(domain: String, cache: State<'_, ConfigCache>) -> Result<String, String> {
+    let config = cache.read()?;
+    let entry = config.vhosts.iter().find(|v| v.domain == domain)
+        .ok_or_else(|| format!("Vhost '{}' not found", domain))?;
+    crate::external_tools::open_in_terminal(&entry.root)
+}
+
 /// Create a new vhost
 #[tauri::command]
 pub fn create_vhost(

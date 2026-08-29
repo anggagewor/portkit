@@ -34,6 +34,12 @@ pub fn ca_exists(config: &PortkitConfig) -> bool {
     dir.join("rootCA.pem").exists() && dir.join("rootCA-key.pem").exists()
 }
 
+/// Check if a domain certificate has already been issued
+pub fn domain_cert_exists(config: &PortkitConfig, domain: &str) -> bool {
+    let dir = ssl_dir(config);
+    dir.join(format!("{}.pem", domain)).exists() && dir.join(format!("{}-key.pem", domain)).exists()
+}
+
 /// Generate a local Certificate Authority (one-time operation)
 pub fn generate_ca(config: &PortkitConfig) -> Result<String, String> {
     let dir = ensure_ssl_dir(config)?;
